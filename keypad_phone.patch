@@ -1,0 +1,535 @@
+diff --git a/app/src/main/java/opendoja/android/DisplayActivity.java b/app/src/main/java/opendoja/android/DisplayActivity.java
+index 95e1713..bd7b14f 100644
+--- a/app/src/main/java/opendoja/android/DisplayActivity.java
++++ b/app/src/main/java/opendoja/android/DisplayActivity.java
+@@ -30,7 +30,8 @@ public class DisplayActivity extends Activity {
+     static final String KEY_USE_SYSTEM_KEYBOARD = "useSystemKeyboard";
+     static final String KEY_DEBUG = "debugLogging";
+     static final String KEY_DEFAULTS_VERSION = "defaultsVersion";
+-    static final int DEFAULTS_VERSION = 1;
++    static final int DEFAULTS_VERSION = 2;
++    static final String KEY_NAV_SOUND = "navSound";
+     static final String INHERIT = "inherit";
+ 
+     static final String ORIENTATION_PORTRAIT = "portrait";
+@@ -79,11 +80,17 @@ public class DisplayActivity extends Activity {
+         if (prefs.getInt(KEY_DEFAULTS_VERSION, 0) >= DEFAULTS_VERSION) {
+             return;
+         }
++        context.getSharedPreferences(ThemeActivity.PREFS_NAME, android.content.Context.MODE_PRIVATE)
++                .edit().putBoolean(ThemeActivity.KEY_BGM_ENABLED, false).apply();
+         prefs.edit()
+                 .putBoolean(KEY_USE_HARDWARE_RENDERER, true)   // on by default
+                 .putString(KEY_DEBUG, "disable")               // debugging off by default
+                 .putBoolean(KEY_SHOW_FPS, false)               // FPS counter off by default
+                 .putInt(ButtonHaptics.PREF_KEY, ButtonHaptics.DEFAULT_INTENSITY)
++                // Keypad-phone defaults: full screen, keep aspect ratio, quiet UI.
++                .putString(KEY_DISPLAY_MODE, MODE_FULLSCREEN)
++                .putString(KEY_GAME_DISPLAY, GAME_DISPLAY_FIT)
++                .putBoolean(KEY_NAV_SOUND, false)
+                 .putInt(KEY_DEFAULTS_VERSION, DEFAULTS_VERSION)
+                 .apply();
+     }
+@@ -267,6 +274,13 @@ public class DisplayActivity extends Activity {
+                     pendingUseHardwareRenderer = checked);
+             root.addView(hardwareCb, matchWrap());
+ 
++            android.widget.CheckBox navSoundCb = new android.widget.CheckBox(this);
++            navSoundCb.setText(R.string.ui_sound);
++            navSoundCb.setChecked(prefs.getBoolean(KEY_NAV_SOUND, false));
++            navSoundCb.setOnCheckedChangeListener((b, checked) ->
++                    prefs.edit().putBoolean(KEY_NAV_SOUND, checked).apply());
++            root.addView(navSoundCb, matchWrap());
++
+             android.widget.CheckBox systemKeyboardCb = new android.widget.CheckBox(this);
+             systemKeyboardCb.setText(R.string.use_system_keyboard);
+             systemKeyboardCb.setChecked(pendingUseSystemKeyboard);
+diff --git a/app/src/main/java/opendoja/android/EntryActivity.java b/app/src/main/java/opendoja/android/EntryActivity.java
+index 06e7c4d..2056974 100644
+--- a/app/src/main/java/opendoja/android/EntryActivity.java
++++ b/app/src/main/java/opendoja/android/EntryActivity.java
+@@ -191,7 +191,8 @@ private static volatile Thread gameThread;
+         // Restore per-game hide-keypad preference.
+         android.content.SharedPreferences hkPrefs = getSharedPreferences(DisplayActivity.PREFS_NAME, MODE_PRIVATE);
+         if (gameId != null && !gameId.isEmpty()) {
+-            boolean hidden = hkPrefs.getBoolean(gameId + "_" + DisplayActivity.KEY_HIDE_KEYPAD, false);
++            boolean hidden = hkPrefs.getBoolean(gameId + "_" + DisplayActivity.KEY_HIDE_KEYPAD,
++                    isFullScreenPreferred(hkPrefs, gameId));
+             surfaceView.setKeypadVisible(!hidden);
+         }
+         applyShowFpsPreference();
+@@ -246,16 +247,19 @@ private static volatile Thread gameThread;
+             return true;
+         }
+         if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) {
+-            // The system back key opens the in-game menu (hide keypad / exit game);
+-            // it is never routed into the game (the on-screen keypad keeps SOFT2
+-            // available for the game itself).
+-            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
+-                    && event.getRepeatCount() == 0) {
+-                showGameMenu();
+-            }
++            handleBackKey(event);
+             return true;
+         }
+         opendoja.host.HostControlAction mapped = mappedAction(event.getKeyCode());
++        if (mapped == null) {
++            // Bindings made in the Key Mapping screen win over these defaults.
++            mapped = defaultHardwareAction(event.getKeyCode());
++        }
++        if (mapped == null && event.getAction() == android.view.KeyEvent.ACTION_DOWN
++                && event.getRepeatCount() == 0) {
++            OpenDoJaLog.info(EntryActivity.class, "unmapped keyCode=" + event.getKeyCode()
++                    + " scanCode=" + event.getScanCode());
++        }
+         if (mapped != null) {
+             if (mapped == opendoja.host.HostControlAction.EXIT_GAME) {
+                 // A key bound to "Exit Game" opens the in-game menu instead of
+@@ -283,6 +287,85 @@ private static volatile Thread gameThread;
+         return super.dispatchKeyEvent(event);
+     }
+ 
++    private static final long BACK_LONG_PRESS_MS = 700L;
++    private final android.os.Handler backHandler =
++            new android.os.Handler(android.os.Looper.getMainLooper());
++    private boolean backDown;
++    private final Runnable backLongPress = () -> {
++        backDown = false;
++        if (!isFinishing()) {
++            if (input != null) input.releaseAll();
++            showGameMenu();
++        }
++    };
++
++    /** Short press of BACK = right soft key; holding it opens the in-game menu. */
++    private void handleBackKey(android.view.KeyEvent event) {
++        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
++            if (event.getRepeatCount() == 0) {
++                backDown = true;
++                backHandler.postDelayed(backLongPress, BACK_LONG_PRESS_MS);
++            }
++        } else if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
++            backHandler.removeCallbacks(backLongPress);
++            if (backDown && !event.isCanceled()) {
++                routeAction(opendoja.host.HostControlAction.SOFT_KEY_RIGHT, true);
++                backHandler.postDelayed(() -> routeAction(
++                        opendoja.host.HostControlAction.SOFT_KEY_RIGHT, false), 80L);
++            }
++            backDown = false;
++        }
++    }
++
++    /** Built-in layout for physical keypad phones: every key maps to itself. */
++    private static opendoja.host.HostControlAction defaultHardwareAction(int keyCode) {
++        if (keyCode >= android.view.KeyEvent.KEYCODE_0 && keyCode <= android.view.KeyEvent.KEYCODE_9) {
++            return opendoja.host.HostControlAction.fromId(
++                    "digit" + (keyCode - android.view.KeyEvent.KEYCODE_0));
++        }
++        if (keyCode >= android.view.KeyEvent.KEYCODE_NUMPAD_0
++                && keyCode <= android.view.KeyEvent.KEYCODE_NUMPAD_9) {
++            return opendoja.host.HostControlAction.fromId(
++                    "digit" + (keyCode - android.view.KeyEvent.KEYCODE_NUMPAD_0));
++        }
++        switch (keyCode) {
++            case android.view.KeyEvent.KEYCODE_STAR:
++                return opendoja.host.HostControlAction.ASTERISK;
++            case android.view.KeyEvent.KEYCODE_POUND:
++                return opendoja.host.HostControlAction.POUND;
++            case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
++                return opendoja.host.HostControlAction.MOVE_LEFT;
++            case android.view.KeyEvent.KEYCODE_DPAD_UP:
++                return opendoja.host.HostControlAction.MOVE_UP;
++            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
++                return opendoja.host.HostControlAction.MOVE_RIGHT;
++            case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
++                return opendoja.host.HostControlAction.MOVE_DOWN;
++            case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
++            case android.view.KeyEvent.KEYCODE_ENTER:
++            case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
++                return opendoja.host.HostControlAction.SELECT;
++            case android.view.KeyEvent.KEYCODE_DEL:
++            case android.view.KeyEvent.KEYCODE_CLEAR:
++                return opendoja.host.HostControlAction.CLEAR;
++            case android.view.KeyEvent.KEYCODE_MENU:
++            case android.view.KeyEvent.KEYCODE_SOFT_LEFT:
++                return opendoja.host.HostControlAction.SOFT_KEY_LEFT;
++            case android.view.KeyEvent.KEYCODE_SOFT_RIGHT:
++                return opendoja.host.HostControlAction.fromId("softKeyRight");
++            default:
++                return null;
++        }
++    }
++
++    private static boolean isFullScreenPreferred(android.content.SharedPreferences prefs, String gid) {
++        String mode = prefs.getString(gid + "_" + DisplayActivity.KEY_DISPLAY_MODE, DisplayActivity.INHERIT);
++        if (DisplayActivity.INHERIT.equals(mode)) {
++            mode = prefs.getString(DisplayActivity.KEY_DISPLAY_MODE, DisplayActivity.MODE_FULLSCREEN);
++        }
++        return DisplayActivity.MODE_FULLSCREEN.equals(mode);
++    }
++
+     /** BACK menu: toggle the on-screen keypad, or quit the game back to HomeActivity. */
+     private void showGameMenu() {
+         if (gameMenu != null && gameMenu.isShowing()) {
+@@ -398,13 +481,8 @@ android.widget.LinearLayout.LayoutParams exitLp = new android.widget.LinearLayou
+         String gid = EntryActivity.gameId;
+         if (gid == null || gid.isEmpty()) return;
+         android.content.SharedPreferences.Editor editor = prefs.edit();
+-        if (hidden) {
+-            editor.putBoolean(gid + "_" + DisplayActivity.KEY_HIDE_KEYPAD, true);
+-        } else {
+-            // Avoid leaving a "false" line behind in display.xml; the default is
+-            // keypad visible, so only the hidden state needs to be stored.
+-            editor.remove(gid + "_" + DisplayActivity.KEY_HIDE_KEYPAD);
+-        }
++        // The default depends on the display mode, so store both states.
++        editor.putBoolean(gid + "_" + DisplayActivity.KEY_HIDE_KEYPAD, hidden);
+         editor.commit();
+     }
+ 
+diff --git a/app/src/main/java/opendoja/android/HomeActivity.java b/app/src/main/java/opendoja/android/HomeActivity.java
+index 21fce83..5d72495 100644
+--- a/app/src/main/java/opendoja/android/HomeActivity.java
++++ b/app/src/main/java/opendoja/android/HomeActivity.java
+@@ -235,6 +235,7 @@ public class HomeActivity extends Activity {
+             return;
+         }
+         DisplayActivity.applyShippingDefaults(this);
++        LogJanitor.purgeIfTooBig(this);
+         instance = this;
+         // Cancel any stale restart alarm from the previous process-restart implementation
+         try {
+@@ -2087,7 +2088,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             return;
+         }
+         SharedPreferences prefs = getSharedPreferences(ThemeActivity.PREFS_NAME, MODE_PRIVATE);
+-        if (!prefs.getBoolean(ThemeActivity.KEY_BGM_ENABLED, true)) {
++        if (!prefs.getBoolean(ThemeActivity.KEY_BGM_ENABLED, false)) {
+             bgmEnabled = false;
+             stopBgmStatic();
+             return;
+@@ -2365,7 +2366,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             try {
+                 Properties properties = JamMetadataResolver.loadJamProperties(java.nio.file.Paths.get(jam.getAbsolutePath()));
+                 String appName = properties.getProperty("AppName");
+-                if (appName != null && !appName.isBlank()) {
++                if (appName != null && !appName.isBlank() && !hasBrokenAppName(jam)
++                        && appName.indexOf('\uFFFD') < 0) {
+                     name = appName.trim();
+                 }
+             } catch (IOException | RuntimeException exception) {
+@@ -4459,6 +4461,10 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+     }
+ 
+     private void playNavSound() {
++        if (!getSharedPreferences(DisplayActivity.PREFS_NAME, MODE_PRIVATE)
++                .getBoolean(DisplayActivity.KEY_NAV_SOUND, false)) {
++            return;
++        }
+         if (!navSoundReady || navSoundPool == null || navSoundId == 0) {
+             return;
+         }
+@@ -4750,6 +4756,23 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         return copied;
+     }
+ 
++    /** True when the JAM's AppName already holds U+FFFD bytes, i.e. it was damaged
++     *  by an earlier re-encoding and cannot be recovered. */
++    private static boolean hasBrokenAppName(File jam) {
++        try {
++            String text = new String(java.nio.file.Files.readAllBytes(
++                    java.nio.file.Paths.get(jam.getAbsolutePath())),
++                    java.nio.charset.StandardCharsets.ISO_8859_1);
++            for (String line : text.split("\n")) {
++                if (line.startsWith("AppName")) {
++                    return line.contains("\u00ef\u00bf\u00bd");
++                }
++            }
++        } catch (Throwable ignored) {
++        }
++        return false;
++    }
++
+     private static String readJamAppName(File jam) {
+         try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(jam))) {
+             String line;
+@@ -5051,7 +5074,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+ 
+     private List<DiscoveredFolder> scanJamFolders(Uri treeUri, String parentDocId, int depth, int[] counter) {
+         List<DiscoveredFolder> result = new ArrayList<>();
+-        if (depth > 8 || counter[0] > 2000 || parentDocId == null) {
++        if (depth > 8 || counter[0] > 50000 || parentDocId == null) {
+             return result;
+         }
+         ContentResolver resolver = getContentResolver();
+@@ -5069,7 +5092,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             }
+             while (cursor.moveToNext()) {
+                 counter[0]++;
+-                if (counter[0] > 2000) {
++                if (counter[0] > 50000) {
+                     break;
+                 }
+                 String docId = cursor.getString(0);
+@@ -5223,10 +5246,6 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             if (spName == null) {
+                 spName = findChild(childDocs, "sp/" + base + ".sp");
+             }
+-            if (spName == null && jamDeclaresScratchpad(treeUri, childDocs.get(jamName.toLowerCase()))) {
+-                reasons.add("Invalid .sp next to jam or missing SPsize");
+-            }
+-
+             if (!reasons.isEmpty()) {
+                 result.failed++;
+                 result.errors.add(jamName + ": " + String.join(", ", reasons));
+@@ -5634,14 +5653,14 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+     }
+ 
+     private void scanJamFoldersFiles(File dir, int depth, int[] counter, List<File> result) {
+-        if (dir == null || !dir.isDirectory() || depth > 8 || counter[0] > 2000) return;
++        if (dir == null || !dir.isDirectory() || depth > 8 || counter[0] > 50000) return;
+         File[] children = dir.listFiles();
+         if (children == null) return;
+         boolean hasJam = false;
+         List<File> subdirs = new ArrayList<>();
+         for (File c : children) {
+             counter[0]++;
+-            if (counter[0] > 2000) break;
++            if (counter[0] > 50000) break;
+             if (c.isDirectory()) subdirs.add(c);
+             else if (c.isFile() && c.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jam")) hasJam = true;
+         }
+@@ -5713,9 +5732,11 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                     if (cand.isFile()) spSrc = cand;
+                 }
+             }
+-            boolean spDeclared = jamDeclaresScratchpadFromFile(new File(folder, jamName));
+-            if (spDeclared && spSrc == null) {
+-                reasons.add("missing .sp (SPsize declared)");
++            // SDK layout keeps bin/ and sp/ side by side. A missing .sp is not an
++            // error: the runtime creates the scratchpad when the game first uses it.
++            if (spSrc == null && folder.getParentFile() != null) {
++                File cand = new File(new File(folder.getParentFile(), "sp"), base + ".sp");
++                if (cand.isFile()) spSrc = cand;
+             }
+ 
+             if (!reasons.isEmpty()) {
+diff --git a/app/src/main/java/opendoja/android/LogJanitor.java b/app/src/main/java/opendoja/android/LogJanitor.java
+new file mode 100644
+index 0000000..c6214c1
+--- /dev/null
++++ b/app/src/main/java/opendoja/android/LogJanitor.java
+@@ -0,0 +1,44 @@
++package opendoja.android;
++
++import android.content.Context;
++import android.os.Environment;
++
++import java.io.File;
++import java.util.ArrayList;
++import java.util.List;
++
++/** Deletes the app's log and report files once together they exceed 10 MB. */
++final class LogJanitor {
++    private static final long LIMIT_BYTES = 10L * 1024 * 1024;
++    private static final String[] NAMES = {
++            "pocketdoja-log.txt", "pocketdoja-diagnostics.txt"
++    };
++
++    private LogJanitor() {
++    }
++
++    static void purgeIfTooBig(Context context) {
++        try {
++            List<File> dirs = new ArrayList<>();
++            dirs.add(context.getFilesDir());
++            dirs.add(context.getExternalFilesDir(null));
++            dirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
++            List<File> files = new ArrayList<>();
++            for (File dir : dirs) {
++                if (dir == null) continue;
++                for (String name : NAMES) {
++                    File file = new File(dir, name);
++                    if (file.isFile()) files.add(file);
++                }
++            }
++            File trace = new File(context.getFilesDir(), ".opendoja/pocketdoja-http-stub.txt");
++            if (trace.isFile()) files.add(trace);
++            long total = 0L;
++            for (File file : files) total += file.length();
++            if (total > LIMIT_BYTES) {
++                for (File file : files) file.delete();
++            }
++        } catch (Throwable ignored) {
++        }
++    }
++}
+diff --git a/app/src/main/java/opendoja/android/ThemeActivity.java b/app/src/main/java/opendoja/android/ThemeActivity.java
+index c9188d1..1a88908 100644
+--- a/app/src/main/java/opendoja/android/ThemeActivity.java
++++ b/app/src/main/java/opendoja/android/ThemeActivity.java
+@@ -65,7 +65,7 @@ public class ThemeActivity extends Activity {
+         super.onCreate(savedInstanceState);
+         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+         pendingTheme = prefs.getString(KEY_THEME, "flow");
+-        pendingBgmEnabled = prefs.getBoolean(KEY_BGM_ENABLED, true);
++        pendingBgmEnabled = prefs.getBoolean(KEY_BGM_ENABLED, false);
+         pendingBgmPath = prefs.getString(KEY_BGM_PATH, "");
+         pendingBgmName = prefs.getString(KEY_BGM_NAME, "");
+         pendingSkin = prefs.getString(KEY_SKIN, "silver");
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index d97751d..1c60600 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -143,4 +143,5 @@
+     <string name="save_changes_message">新しいゲームの並び順を保存しますか？</string>
+     <string name="save_changes_save">保存</string>
+     <string name="save_changes_discard">破棄</string>
++    <string name="ui_sound">操作音</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 64f8270..34303cc 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -143,4 +143,5 @@
+     <string name="save_changes_message">保留新的游戏顺序？</string>
+     <string name="save_changes_save">保存</string>
+     <string name="save_changes_discard">放弃</string>
++    <string name="ui_sound">界面按键音效</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index d8d3210..fd5a98a 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -143,4 +143,5 @@
+     <string name="save_changes_message">保留新的遊戲順序？</string>
+     <string name="save_changes_save">儲存</string>
+     <string name="save_changes_discard">捨棄</string>
++    <string name="ui_sound">介面按鍵音效</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 5d3b5ce..a46cb97 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -154,4 +154,5 @@ Thank you for your interest in Pocket DoJa!
+     <string name="save_changes_message">Keep the new game order?</string>
+     <string name="save_changes_save">Save</string>
+     <string name="save_changes_discard">Discard</string>
++    <string name="ui_sound">UI click sounds</string>
+ </resources>
+diff --git a/opendoja/src/main/java/opendoja/host/DesktopHttpConnection.java b/opendoja/src/main/java/opendoja/host/DesktopHttpConnection.java
+index dc9c117..03e74aa 100644
+--- a/opendoja/src/main/java/opendoja/host/DesktopHttpConnection.java
++++ b/opendoja/src/main/java/opendoja/host/DesktopHttpConnection.java
+@@ -382,6 +382,9 @@ public final class DesktopHttpConnection implements HttpConnection {
+             java.nio.file.Path path = OpenDoJaPaths.hostDataRoot().resolve("pocketdoja-http-stub.txt");
+             String line = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                     .format(new java.util.Date()) + " " + message + "\n";
++            if (java.nio.file.Files.exists(path) && java.nio.file.Files.size(path) > 1024 * 1024) {
++                java.nio.file.Files.delete(path);
++            }
+             java.nio.file.Files.write(path, line.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+         } catch (Throwable ignored) {
+diff --git a/opendoja/src/main/java/opendoja/host/JamMetadataResolver.java b/opendoja/src/main/java/opendoja/host/JamMetadataResolver.java
+index 15455f3..69b59c1 100644
+--- a/opendoja/src/main/java/opendoja/host/JamMetadataResolver.java
++++ b/opendoja/src/main/java/opendoja/host/JamMetadataResolver.java
+@@ -24,6 +24,12 @@ public final class JamMetadataResolver {
+     public static Properties loadJamProperties(Path jamPath) throws IOException {
+         byte[] data = Files.readAllBytes(jamPath);
+         CharacterCodingException lastCodingFailure = null;
++        if (looksLikeUtf8(data)) {
++            try {
++                return loadJamProperties(data, java.nio.charset.StandardCharsets.UTF_8);
++            } catch (CharacterCodingException ignored) {
++            }
++        }
+         for (String charsetName : DoJaEncoding.defaultEncodingCandidates()) {
+             try {
+                 return loadJamProperties(data, Charset.forName(charsetName));
+@@ -38,6 +44,23 @@ public final class JamMetadataResolver {
+         throw new IllegalStateException("No JAM property charsets configured");
+     }
+ 
++    /** Some re-packed JAMs are UTF-8 instead of Shift_JIS. Require a 3-byte
++     *  sequence so that short half-width katakana is not mistaken for UTF-8. */
++    private static boolean looksLikeUtf8(byte[] data) {
++        try {
++            java.nio.charset.StandardCharsets.UTF_8.newDecoder()
++                    .decode(java.nio.ByteBuffer.wrap(data));
++        } catch (CharacterCodingException exception) {
++            return false;
++        }
++        for (byte b : data) {
++            if ((b & 0xF0) == 0xE0) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     static Map<String, String> resolveEffectiveParameters(Path jamPath, Properties properties) {
+         Map<String, String> parameters = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+         for (String name : properties.stringPropertyNames()) {
+diff --git a/opendoja/src/main/java/opendoja/host/OpenDoJaLog.java b/opendoja/src/main/java/opendoja/host/OpenDoJaLog.java
+index 66873d2..c5b2610 100644
+--- a/opendoja/src/main/java/opendoja/host/OpenDoJaLog.java
++++ b/opendoja/src/main/java/opendoja/host/OpenDoJaLog.java
+@@ -72,7 +72,7 @@ public final class OpenDoJaLog {
+             try {
+                 File parent = file.getParentFile();
+                 if (parent != null) parent.mkdirs();
+-                fileStream = new PrintStream(new FileOutputStream(file, append), true);
++                fileStream = new PrintStream(new CappedFileOutputStream(file, append), true);
+                 fileLoggingEnabled = true;
+             } catch (Exception ignored) {
+                 fileStream = null;
+@@ -81,6 +81,47 @@ public final class OpenDoJaLog {
+         }
+     }
+ 
++    private static final long MAX_LOG_BYTES = 10L * 1024 * 1024;
++
++    /** Starts the log file over once it would grow past {@link #MAX_LOG_BYTES}. */
++    private static final class CappedFileOutputStream extends java.io.OutputStream {
++        private final File file;
++        private FileOutputStream out;
++        private long size;
++
++        CappedFileOutputStream(File file, boolean append) throws java.io.IOException {
++            this.file = file;
++            this.size = append ? file.length() : 0L;
++            this.out = new FileOutputStream(file, append);
++        }
++
++        @Override
++        public synchronized void write(int b) throws java.io.IOException {
++            write(new byte[] {(byte) b}, 0, 1);
++        }
++
++        @Override
++        public synchronized void write(byte[] data, int offset, int length) throws java.io.IOException {
++            if (size + length > MAX_LOG_BYTES) {
++                out.close();
++                out = new FileOutputStream(file, false);
++                size = 0L;
++            }
++            out.write(data, offset, length);
++            size += length;
++        }
++
++        @Override
++        public synchronized void flush() throws java.io.IOException {
++            out.flush();
++        }
++
++        @Override
++        public synchronized void close() throws java.io.IOException {
++            out.close();
++        }
++    }
++
+     public static void configureIfUnset(Level level) {
+         if (!PROPERTY_CONFIGURED && !configuredInCode) {
+             configure(level);

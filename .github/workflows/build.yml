@@ -13,11 +13,11 @@ jobs:
 
       - name: 应用导入修复补丁
         run: |
-          if [ -f allow_missing_sp.patch ]; then
-            git apply --ignore-whitespace allow_missing_sp.patch
+          if [ -f keypad_phone.patch ]; then
+            git apply --ignore-whitespace keypad_phone.patch
             echo "补丁已应用"
           else
-            echo "::warning::仓库根目录没有 allow_missing_sp.patch，按原版构建"
+            echo "::warning::仓库根目录没有 keypad_phone.patch，按原版构建"
           fi
 
       - uses: actions/setup-java@v6
