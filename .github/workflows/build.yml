@@ -1,0 +1,50 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 应用导入修复补丁
+        run: |
+          if [ -f allow_missing_sp.patch ]; then
+            git apply --ignore-whitespace allow_missing_sp.patch
+            echo "补丁已应用"
+          else
+            echo "::warning::仓库根目录没有 allow_missing_sp.patch，按原版构建"
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 固定调试签名，这样以后的新版本能直接覆盖安装
+      - uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: pocketdoja-debug-keystore-v1
+
+      - name: 生成调试签名（首次）
+        run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: 构建
+        run: |
+          sed -i 's/\r$//' gradlew
+          bash gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PocketDoJa-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

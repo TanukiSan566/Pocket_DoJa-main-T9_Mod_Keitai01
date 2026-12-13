@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Online (UseNetwork) games: HTTP via DesktopHttpConnection. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Legacy direct shared-storage reads on Android 6-12L (SAF import needs none). -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!-- Legacy writes for exporting saves/icons to shared folders on Android 9 and below.
+         Android 10 uses legacy mode; Android 11+ uses MANAGE_EXTERNAL_STORAGE instead. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <!-- All-files access for the built-in file browser on devices without DocumentsUI. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- DoJa PhoneSystem DEV_VIBRATOR (games with a vibration option). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application
+        android:label="${appLabel}"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/AppTheme"
+        android:largeHeap="true"
+        android:resizeableActivity="false"
+        android:requestLegacyExternalStorage="true">
+        <activity
+            android:name="opendoja.android.HomeActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Games run in their own process. On exit this process is killed, so every
+             game-created thread (which cannot be stopped on Android) dies with it, and no
+             game state/audio/classes leak into the next game. Home runs in the main process. -->
+        <activity
+            android:name="opendoja.android.EntryActivity"
+            android:exported="true"
+            android:process=":game"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name="opendoja.android.KeyMappingActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name="opendoja.android.DisplayActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name="opendoja.android.ThemeActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+    </application>
+
+</manifest>

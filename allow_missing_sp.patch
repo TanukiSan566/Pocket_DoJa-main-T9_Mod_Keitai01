@@ -1,0 +1,63 @@
+--- a/app/src/main/java/opendoja/android/HomeActivity.java
++++ b/app/src/main/java/opendoja/android/HomeActivity.java
+@@ -5051,7 +5051,7 @@
+ 
+     private List<DiscoveredFolder> scanJamFolders(Uri treeUri, String parentDocId, int depth, int[] counter) {
+         List<DiscoveredFolder> result = new ArrayList<>();
+-        if (depth > 8 || counter[0] > 2000 || parentDocId == null) {
++        if (depth > 8 || counter[0] > 50000 || parentDocId == null) {
+             return result;
+         }
+         ContentResolver resolver = getContentResolver();
+@@ -5069,7 +5069,7 @@
+             }
+             while (cursor.moveToNext()) {
+                 counter[0]++;
+-                if (counter[0] > 2000) {
++                if (counter[0] > 50000) {
+                     break;
+                 }
+                 String docId = cursor.getString(0);
+@@ -5223,10 +5223,6 @@
+             if (spName == null) {
+                 spName = findChild(childDocs, "sp/" + base + ".sp");
+             }
+-            if (spName == null && jamDeclaresScratchpad(treeUri, childDocs.get(jamName.toLowerCase()))) {
+-                reasons.add("Invalid .sp next to jam or missing SPsize");
+-            }
+-
+             if (!reasons.isEmpty()) {
+                 result.failed++;
+                 result.errors.add(jamName + ": " + String.join(", ", reasons));
+@@ -5634,14 +5630,14 @@
+     }
+ 
+     private void scanJamFoldersFiles(File dir, int depth, int[] counter, List<File> result) {
+-        if (dir == null || !dir.isDirectory() || depth > 8 || counter[0] > 2000) return;
++        if (dir == null || !dir.isDirectory() || depth > 8 || counter[0] > 50000) return;
+         File[] children = dir.listFiles();
+         if (children == null) return;
+         boolean hasJam = false;
+         List<File> subdirs = new ArrayList<>();
+         for (File c : children) {
+             counter[0]++;
+-            if (counter[0] > 2000) break;
++            if (counter[0] > 50000) break;
+             if (c.isDirectory()) subdirs.add(c);
+             else if (c.isFile() && c.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jam")) hasJam = true;
+         }
+@@ -5713,9 +5709,11 @@
+                     if (cand.isFile()) spSrc = cand;
+                 }
+             }
+-            boolean spDeclared = jamDeclaresScratchpadFromFile(new File(folder, jamName));
+-            if (spDeclared && spSrc == null) {
+-                reasons.add("missing .sp (SPsize declared)");
++            // SDK layout keeps bin/ and sp/ side by side. A missing .sp is not an
++            // error: the runtime creates the scratchpad when the game first uses it.
++            if (spSrc == null && folder.getParentFile() != null) {
++                File cand = new File(new File(folder.getParentFile(), "sp"), base + ".sp");
++                if (cand.isFile()) spSrc = cand;
+             }
+ 
+             if (!reasons.isEmpty()) {
