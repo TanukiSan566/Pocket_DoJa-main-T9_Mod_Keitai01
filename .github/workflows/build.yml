@@ -24,6 +24,11 @@ jobs:
             git apply --ignore-whitespace big_library.patch
             echo "大型游戏库补丁已应用"
           fi
+          # 分页游戏库补丁：默认列表、5个一页、排序菜单（必须在 big_library.patch 之后应用）
+          if [ -f paged_library.patch ]; then
+            git apply --ignore-whitespace paged_library.patch
+            echo "分页游戏库补丁已应用"
+          fi
 
       - uses: actions/setup-java@v6
         with:

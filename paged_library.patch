@@ -1,0 +1,998 @@
+diff --git a/app/src/main/java/opendoja/android/HomeActivity.java b/app/src/main/java/opendoja/android/HomeActivity.java
+index b6a34ad..91568c6 100644
+--- a/app/src/main/java/opendoja/android/HomeActivity.java
++++ b/app/src/main/java/opendoja/android/HomeActivity.java
+@@ -189,6 +189,35 @@ public class HomeActivity extends Activity {
+ 
+     private ScrollView gameScrollView;
+     private final List<GameEntry> currentGames = new ArrayList<>();
++
++    // ---- Paged library ----
++    // allGames is the whole (filtered + sorted) library as light entries without
++    // icons; currentGames is only the page that is on screen. Thousands of games
++    // therefore cost one page of views, not thousands.
++    private static final int LIST_PAGE_SIZE = 5;
++    private static final int GRID_PAGE_ROWS = 3;
++    private static final int PAGE_BAR_HEIGHT_DP = 40;
++    private static final String KEY_SORT_MODE = "sortMode";
++    private static final String KEY_VIEW_MODE = "viewModeV2";
++    private static final String SORT_RECENT = "recent";
++    private static final String SORT_NAME = "name";
++    private static final String SORT_SIZE_DESC = "size_desc";
++    private static final String SORT_SIZE_ASC = "size_asc";
++    private static final String SORT_CUSTOM = "custom";
++    private static final int MENU_ACTION_SORT = 100;
++    private static final int MENU_ACTION_JUMP = 101;
++    private static final String EMPTY_TEXT = "No installed games\nUse the top-right menu to Import .JAM";
++    private final List<GameEntry> allGames = new ArrayList<>();
++    private List<GameEntry> libraryStubs;
++    private final Object libraryScanLock = new Object();
++    private int pageIndex;
++    private int listNumberOffset;
++    private String shownQuery = "";
++    private String shownSort;
++    private LinearLayout pageBar;
++    private TextView pageLabel;
++    private TextView pagePrevButton;
++    private TextView pageNextButton;
+     private final Map<String, View> gameItemViews = new LinkedHashMap<>();
+     private String selectedGamePath;
+     private long lastNavDownTime = 0L;
+@@ -291,10 +320,10 @@ public class HomeActivity extends Activity {
+         LinearLayout content = new LinearLayout(this);
+         content.setOrientation(LinearLayout.VERTICAL);
+         // Add top padding to account for fixed top bar
+-        content.setPadding(dp(12), dp(56) + dp(12), dp(12), dp(12));
++        content.setPadding(dp(12), dp(56) + dp(12), dp(12), dp(12) + dp(PAGE_BAR_HEIGHT_DP));
+ 
+         emptyView = new TextView(this);
+-        emptyView.setText("No installed games\nUse the top-right menu to Import .JAM");
++        emptyView.setText(EMPTY_TEXT);
+         emptyView.setTextColor(0xFFBBBBBB);
+         emptyView.setTextSize(15f);
+         emptyView.setGravity(Gravity.CENTER);
+@@ -331,6 +360,12 @@ public class HomeActivity extends Activity {
+         topBarParams.gravity = Gravity.TOP;
+         root.addView(fixedTopBar, topBarParams);
+ 
++        pageBar = buildPageBar();
++        FrameLayout.LayoutParams pageBarParams = new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, dp(PAGE_BAR_HEIGHT_DP));
++        pageBarParams.gravity = Gravity.BOTTOM;
++        root.addView(pageBar, pageBarParams);
++
+         rootView = root;
+         searchKeyboard = buildSearchKeyboard();
+         FrameLayout.LayoutParams keyboardParams = new FrameLayout.LayoutParams(
+@@ -617,7 +652,7 @@ public class HomeActivity extends Activity {
+             @Override
+             public void onTextChanged(CharSequence s, int start, int before, int count) {
+                 searchQuery = s == null ? "" : s.toString().trim();
+-                refreshGames();
++                rearrangeLibrary();
+             }
+ 
+             @Override
+@@ -654,7 +689,7 @@ public class HomeActivity extends Activity {
+         viewToggleButton.setOnClickListener(v -> {
+             setGridView(!isGridView());
+             updateViewToggleIcon();
+-            refreshGames();
++            rearrangeLibrary();
+         });
+         bar.addView(viewToggleButton, new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
+@@ -1435,44 +1470,18 @@ public class HomeActivity extends Activity {
+         panel.setCornerRadius(dp(8));
+         menu.setBackground(panel);
+ 
++        menu.addView(buildMenuItem(getString(R.string.menu_sort), MENU_ACTION_SORT),
++                new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        menu.addView(buildMenuItem(getString(R.string.menu_jump_page), MENU_ACTION_JUMP),
++                new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+         for (int i = 0; i < menuItems.length; i++) {
+             // Save Diagnostics - Dev use only!! Enable/Disable
+             if (!SAVE_DIAGNOSTICS_ENABLED && i == MENU_INDEX_SAVE_DIAGNOSTICS) {
+                 continue;
+             }
+-            final int menuIndex = i;
+-            String label = menuItems[i];
+-            TextView item = new TextView(this);
+-            item.setText(label);
+-            item.setTextColor(0xFFE8E8E8);
+-            item.setTextSize(16f);
+-            item.setGravity(Gravity.CENTER_VERTICAL);
+-            item.setPadding(dp(18), dp(14), dp(18), dp(14));
+-            item.setClickable(true);
+-            item.setFocusable(true);
+-            // The focused fill below is the only indicator; don't let the
+-            // platform draw its outline around the same item.
+-            FocusHighlight.disable(item);
+-            item.setOnFocusChangeListener((v, hasFocus) -> {
+-                if (hasFocus) {
+-                    GradientDrawable focused = new GradientDrawable();
+-                    focused.setColor(0x663080FF);
+-                    focused.setCornerRadius(dp(6));
+-                    v.setBackground(focused);
+-                } else {
+-                    v.setBackground(null);
+-                }
+-            });
+-            item.setForeground(new RippleDrawable(
+-                    ColorStateList.valueOf(0x2FFFFFFF), null, null));
+-            item.setOnClickListener(v -> {
+-                if (menuPopup != null) {
+-                    menuPopup.dismiss();
+-                    menuPopup = null;
+-                }
+-                onMenuAction(menuIndex);
+-            });
+-            menu.addView(item, new LinearLayout.LayoutParams(
++            menu.addView(buildMenuItem(menuItems[i], i), new LinearLayout.LayoutParams(
+                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+         }
+ 
+@@ -1492,8 +1501,48 @@ public class HomeActivity extends Activity {
+         menuPopup = popup;
+     }
+ 
++    private TextView buildMenuItem(String label, int menuIndex) {
++        TextView item = new TextView(this);
++        item.setText(label);
++        item.setTextColor(0xFFE8E8E8);
++        item.setTextSize(16f);
++        item.setGravity(Gravity.CENTER_VERTICAL);
++        item.setPadding(dp(18), dp(10), dp(18), dp(10));
++        item.setClickable(true);
++        item.setFocusable(true);
++        // The focused fill below is the only indicator; don't let the
++        // platform draw its outline around the same item.
++        FocusHighlight.disable(item);
++        item.setOnFocusChangeListener((v, hasFocus) -> {
++            if (hasFocus) {
++                GradientDrawable focused = new GradientDrawable();
++                focused.setColor(0x663080FF);
++                focused.setCornerRadius(dp(6));
++                v.setBackground(focused);
++            } else {
++                v.setBackground(null);
++            }
++        });
++        item.setForeground(new RippleDrawable(
++                ColorStateList.valueOf(0x2FFFFFFF), null, null));
++        item.setOnClickListener(v -> {
++            if (menuPopup != null) {
++                menuPopup.dismiss();
++                menuPopup = null;
++            }
++            onMenuAction(menuIndex);
++        });
++        return item;
++    }
++
+     private void onMenuAction(int index) {
+         switch (index) {
++            case MENU_ACTION_SORT:
++                showSortDialog();
++                break;
++            case MENU_ACTION_JUMP:
++                showJumpToPageDialog();
++                break;
+             case 0:
+                 pickImportFolder();
+                 break;
+@@ -2064,12 +2113,12 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+     /** Icon size derives from physical PPI; the grid is a fixed 5 columns per row. */
+     private boolean isGridView() {
+         SharedPreferences prefs = getSharedPreferences("home", MODE_PRIVATE);
+-        return prefs.getString("viewMode", "grid").equals("grid");
++        return prefs.getString(KEY_VIEW_MODE, "list").equals("grid");
+     }
+ 
+     private void setGridView(boolean grid) {
+         SharedPreferences prefs = getSharedPreferences("home", MODE_PRIVATE);
+-        prefs.edit().putString("viewMode", grid ? "grid" : "list").apply();
++        prefs.edit().putString(KEY_VIEW_MODE, grid ? "grid" : "list").apply();
+     }
+     private static android.media.MediaPlayer bgmPlayer;
+     private static MldBgmPlayer mldBgm;
+@@ -2352,62 +2401,465 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             populateGrid(new ArrayList<>(currentGames));
+             return;
+         }
++        if (libraryStubs == null && allGames.isEmpty() && emptyView != null) {
++            // First scan of a big library can take a few seconds: say so instead of
++            // claiming that there are no games.
++            emptyView.setText(R.string.library_loading);
++            emptyView.setVisibility(View.VISIBLE);
++        }
+         worker.execute(() -> {
+-            List<GameEntry> games = scanGames();
++            List<GameEntry> games = scanLibrary();
+             if (isFinishing() || isDestroyed()) {
+                 return;
+             }
+-            runOnUiThread(() -> populateGrid(games));
++            runOnUiThread(() -> {
++                libraryStubs = games;
++                applyArrangement(games);
++            });
+         });
+     }
+ 
+-    private List<GameEntry> scanGames() {
+-        File gamesDir = JamAssets.gamesDir(this);
+-        File[] jams = gamesDir.listFiles((dir, name) ->
+-                name.toLowerCase(Locale.ROOT).endsWith(".jam"));
+-        if (jams == null) {
+-            jams = new File[0];
++    /**
++     * Lists the library WITHOUT decoding icons. Names come from a small on-disk
++     * index keyed by the JAM's modified time / length / .name.txt time, so only
++     * new or changed games are parsed; a 3000-game library is read once, not on
++     * every start, every resume and every search keystroke.
++     */
++    private List<GameEntry> scanLibrary() {
++        synchronized (libraryScanLock) {
++            File gamesDir = JamAssets.gamesDir(this);
++            File[] jams = gamesDir.listFiles((dir, name) ->
++                    name.toLowerCase(Locale.ROOT).endsWith(".jam"));
++            if (jams == null) {
++                jams = new File[0];
++            }
++            Map<String, String[]> index = loadLibraryIndex();
++            Map<String, String[]> fresh = new java.util.HashMap<>(jams.length * 2);
++            boolean dirty = index.size() != jams.length;
++            List<GameEntry> games = new ArrayList<>(jams.length);
++            for (File jam : jams) {
++                String fileName = jam.getName();
++                long modified = jam.lastModified();
++                File nameFile = new File(jam.getParentFile(), stripExtension(fileName) + ".name.txt");
++                String signature = modified + ":" + jam.length() + ":" + nameFile.lastModified();
++                String[] cached = index.get(fileName);
++                String name;
++                if (cached != null && cached.length >= 2 && cached[0].equals(signature)) {
++                    name = cached[1];
++                } else {
++                    name = resolveDisplayName(jam, nameFile);
++                    dirty = true;
++                }
++                fresh.put(fileName, new String[] {signature, name});
++                long jarBytes = siblingFile(jam, ".jar").length();
++                games.add(new GameEntry(jam, name, null, modified, jarBytes));
++            }
++            if (dirty) {
++                saveLibraryIndex(fresh);
++            }
++            return games;
++        }
++    }
++
++    private String resolveDisplayName(File jam, File nameFile) {
++        String name = stripExtension(jam.getName());
++        try {
++            Properties properties = JamMetadataResolver.loadJamProperties(java.nio.file.Paths.get(jam.getAbsolutePath()));
++            String appName = properties.getProperty("AppName");
++            if (appName != null && !appName.isBlank() && !hasBrokenAppName(jam)
++                    && appName.indexOf('\uFFFD') < 0) {
++                name = appName.trim();
++            }
++        } catch (IOException | RuntimeException exception) {
++            opendoja.host.OpenDoJaLog.warn(HomeActivity.class, "cannot read jam metadata: " + jam.getName(), exception);
+         }
+-        List<GameEntry> games = new ArrayList<>(jams.length);
+-        for (File jam : jams) {
+-            String name = stripExtension(jam.getName());
++        if (nameFile.exists()) {
+             try {
+-                Properties properties = JamMetadataResolver.loadJamProperties(java.nio.file.Paths.get(jam.getAbsolutePath()));
+-                String appName = properties.getProperty("AppName");
+-                if (appName != null && !appName.isBlank() && !hasBrokenAppName(jam)
+-                        && appName.indexOf('\uFFFD') < 0) {
+-                    name = appName.trim();
++                String custom = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(nameFile.getAbsolutePath()))).trim();
++                if (!custom.isEmpty()) {
++                    name = custom;
+                 }
+-            } catch (IOException | RuntimeException exception) {
+-                opendoja.host.OpenDoJaLog.warn(HomeActivity.class, "cannot read jam metadata: " + jam.getName(), exception);
++            } catch (IOException ignored) {
+             }
+-            File nameFile = new File(jam.getParentFile(), stripExtension(jam.getName()) + ".name.txt");
+-            if (nameFile.exists()) {
+-                try {
+-                    String custom = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(nameFile.getAbsolutePath()))).trim();
+-                    if (!custom.isEmpty()) {
+-                        name = custom;
+-                    }
+-                } catch (IOException ignored) {
++        }
++        return name.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ');
++    }
++
++    private File libraryIndexFile() {
++        return new File(getFilesDir(), "library_index_v1.tsv");
++    }
++
++    private Map<String, String[]> loadLibraryIndex() {
++        Map<String, String[]> map = new java.util.HashMap<>();
++        File file = libraryIndexFile();
++        if (!file.isFile()) {
++            return map;
++        }
++        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
++                new java.io.FileInputStream(file), java.nio.charset.StandardCharsets.UTF_8))) {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                String[] parts = line.split("\t", 3);
++                if (parts.length == 3) {
++                    map.put(parts[0], new String[] {parts[1], parts[2]});
+                 }
+             }
+-            games.add(new GameEntry(jam, name, null));
++        } catch (IOException | RuntimeException ignored) {
++            map.clear();
++        }
++        return map;
++    }
++
++    private void saveLibraryIndex(Map<String, String[]> entries) {
++        File file = libraryIndexFile();
++        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
++        try (java.io.Writer writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
++                new java.io.FileOutputStream(tmp), java.nio.charset.StandardCharsets.UTF_8))) {
++            for (Map.Entry<String, String[]> entry : entries.entrySet()) {
++                writer.write(entry.getKey());
++                writer.write('\t');
++                writer.write(entry.getValue()[0]);
++                writer.write('\t');
++                writer.write(entry.getValue()[1]);
++                writer.write('\n');
++            }
++        } catch (IOException | RuntimeException exception) {
++            tmp.delete();
++            return;
+         }
+-        games.sort(Comparator.comparingLong((GameEntry e) -> e.jam.lastModified()).reversed());
+-        applySavedGameOrder(games);
+-        if (!searchQuery.isEmpty()) {
++        if (!tmp.renameTo(file)) {
++            file.delete();
++            tmp.renameTo(file);
++        }
++    }
++
++    /** Search filter + the chosen sort order. Pure in-memory work, cheap enough for every keystroke. */
++    private List<GameEntry> arrangeLibrary(List<GameEntry> source) {
++        List<GameEntry> games = new ArrayList<>(source.size());
++        if (searchQuery.isEmpty()) {
++            games.addAll(source);
++        } else {
+             String q = searchQuery.toLowerCase(Locale.ROOT);
+-            List<GameEntry> filtered = new ArrayList<>();
+-            for (GameEntry g : games) {
++            for (GameEntry g : source) {
+                 if (g.displayName != null && g.displayName.toLowerCase(Locale.ROOT).contains(q)) {
+-                    filtered.add(g);
++                    games.add(g);
++                }
++            }
++        }
++        String mode = sortMode();
++        if (SORT_NAME.equals(mode)) {
++            final java.text.Collator collator = java.text.Collator.getInstance(Locale.JAPANESE);
++            collator.setStrength(java.text.Collator.PRIMARY);
++            games.sort((a, b) -> {
++                int c = collator.compare(a.displayName == null ? "" : a.displayName,
++                        b.displayName == null ? "" : b.displayName);
++                if (c != 0) {
++                    return c;
+                 }
++                return a.jam.getName().compareToIgnoreCase(b.jam.getName());
++            });
++        } else if (SORT_SIZE_DESC.equals(mode)) {
++            games.sort((a, b) -> {
++                int c = Long.compare(b.sizeBytes, a.sizeBytes);
++                return c != 0 ? c : a.jam.getName().compareToIgnoreCase(b.jam.getName());
++            });
++        } else if (SORT_SIZE_ASC.equals(mode)) {
++            games.sort((a, b) -> {
++                int c = Long.compare(a.sizeBytes, b.sizeBytes);
++                return c != 0 ? c : a.jam.getName().compareToIgnoreCase(b.jam.getName());
++            });
++        } else {
++            games.sort((a, b) -> Long.compare(b.modifiedMs, a.modifiedMs));
++            if (SORT_CUSTOM.equals(mode)) {
++                applySavedGameOrder(games);
+             }
+-            games = filtered;
+         }
+         return games;
+     }
+ 
++    private String sortMode() {
++        SharedPreferences prefs = getSharedPreferences(HOME_PREFS, MODE_PRIVATE);
++        String mode = prefs.getString(KEY_SORT_MODE, null);
++        if (mode == null) {
++            // Libraries that already have a hand-made order keep it until another
++            // sort is picked; everyone else starts on "recently added".
++            String saved = prefs.getString(KEY_GAME_ORDER, "");
++            return (saved == null || saved.isEmpty()) ? SORT_RECENT : SORT_CUSTOM;
++        }
++        return mode;
++    }
++
++    /** Re-sorts / re-filters the library that is already in memory (search, sort, view mode). */
++    private void rearrangeLibrary() {
++        if (libraryStubs == null) {
++            refreshGames();
++            return;
++        }
++        applyArrangement(libraryStubs);
++    }
++
++    private void applyArrangement(List<GameEntry> source) {
++        List<GameEntry> arranged = arrangeLibrary(source);
++        allGames.clear();
++        allGames.addAll(arranged);
++        if (emptyView != null) {
++            emptyView.setText(EMPTY_TEXT);
++        }
++        String sort = sortMode();
++        boolean viewChanged = shownSort != null
++                && (!searchQuery.equals(shownQuery) || !sort.equals(shownSort));
++        shownQuery = searchQuery;
++        shownSort = sort;
++        int size = pageSize();
++        if (viewChanged) {
++            // A new search or sort order starts again on the first page.
++            pageIndex = 0;
++            selectedGamePath = null;
++        } else if (size != Integer.MAX_VALUE) {
++            // Otherwise stay on the page of the selected game; the very first
++            // load lands on the page of the last game that was played.
++            int idx = indexInAllGames(selectedGamePath);
++            if (idx < 0) {
++                idx = indexInAllGames(getSharedPreferences(HOME_PREFS, MODE_PRIVATE)
++                        .getString(KEY_LAST_GAME, null));
++            }
++            if (idx >= 0) {
++                pageIndex = idx / size;
++            }
++        }
++        renderPage();
++    }
++
++    private int indexInAllGames(String path) {
++        if (path == null) {
++            return -1;
++        }
++        for (int i = 0; i < allGames.size(); i++) {
++            if (path.equals(allGames.get(i).jam.getAbsolutePath())) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    private int pageSize() {
++        if (editMode) {
++            // Reordering needs every game on screen at once.
++            return Integer.MAX_VALUE;
++        }
++        return isGridView() ? Math.max(1, columns) * GRID_PAGE_ROWS : LIST_PAGE_SIZE;
++    }
++
++    private int pageCount() {
++        int size = pageSize();
++        if (allGames.isEmpty() || size == Integer.MAX_VALUE) {
++            return 1;
++        }
++        return (allGames.size() + size - 1) / size;
++    }
++
++    /** Shows the current page: builds views for at most one page of games. */
++    private void renderPage() {
++        int size = pageSize();
++        int total = allGames.size();
++        int pages = pageCount();
++        if (pageIndex >= pages) {
++            pageIndex = pages - 1;
++        }
++        if (pageIndex < 0) {
++            pageIndex = 0;
++        }
++        int from = size == Integer.MAX_VALUE ? 0 : pageIndex * size;
++        int to = size == Integer.MAX_VALUE ? total : Math.min(total, from + size);
++        listNumberOffset = from;
++        populateGrid(new ArrayList<>(allGames.subList(from, to)));
++        updatePageBar();
++        schedulePrefetch();
++    }
++
++    /** Turns pages with wrap-around; the same row (or the given slot) stays selected. */
++    private void turnPage(int delta, int slotInPage) {
++        if (editMode || allGames.isEmpty()) {
++            return;
++        }
++        int pages = pageCount();
++        if (pages <= 1) {
++            return;
++        }
++        int target = (((pageIndex + delta) % pages) + pages) % pages;
++        gotoPage(target, slotInPage);
++    }
++
++    private void gotoPage(int target, int slotInPage) {
++        if (editMode || allGames.isEmpty()) {
++            return;
++        }
++        int size = pageSize();
++        int pages = pageCount();
++        pageIndex = Math.max(0, Math.min(pages - 1, target));
++        int from = pageIndex * size;
++        int length = Math.min(size, allGames.size() - from);
++        int slot = Math.max(0, Math.min(length - 1, slotInPage));
++        selectedGamePath = allGames.get(from + slot).jam.getAbsolutePath();
++        if (gameScrollView != null) {
++            gameScrollView.scrollTo(0, 0);
++        }
++        renderPage();
++        playNavSound();
++    }
++
++    private int selectedSlotInPage() {
++        int slot = indexOfGame(selectedGamePath);
++        return slot < 0 ? 0 : slot;
++    }
++
++    /** Warms the icon cache for the neighbouring pages so flipping feels instant. */
++    private void schedulePrefetch() {
++        if (editMode || allGames.isEmpty() || gridContainer == null) {
++            return;
++        }
++        final int size = pageSize();
++        final int pages = pageCount();
++        if (pages <= 1 || size == Integer.MAX_VALUE) {
++            return;
++        }
++        final List<File> jams = new ArrayList<>();
++        int[] neighbours = {(pageIndex + 1) % pages, (pageIndex - 1 + pages) % pages};
++        for (int page : neighbours) {
++            if (page == pageIndex) {
++                continue;
++            }
++            int from = page * size;
++            int to = Math.min(allGames.size(), from + size);
++            for (int i = from; i < to; i++) {
++                jams.add(allGames.get(i).jam);
++            }
++        }
++        final int generation = iconGeneration;
++        // Delayed so the icons of the visible page are queued first.
++        gridContainer.postDelayed(() -> worker.execute(() -> {
++            for (File jam : jams) {
++                if (generation != iconGeneration) {
++                    return;
++                }
++                try {
++                    loadGameIcon(jam);
++                } catch (Throwable ignored) {
++                }
++            }
++        }), 250L);
++    }
++
++    private LinearLayout buildPageBar() {
++        LinearLayout bar = new LinearLayout(this);
++        bar.setOrientation(LinearLayout.HORIZONTAL);
++        bar.setGravity(Gravity.CENTER_VERTICAL);
++        bar.setBackgroundColor(0xCC10131A);
++
++        pagePrevButton = buildPageBarButton("<");
++        pagePrevButton.setOnClickListener(v -> turnPage(-1, 0));
++        pageNextButton = buildPageBarButton(">");
++        pageNextButton.setOnClickListener(v -> turnPage(1, 0));
++
++        pageLabel = new TextView(this);
++        pageLabel.setTextColor(0xFFE8E8E8);
++        pageLabel.setTextSize(13f);
++        pageLabel.setGravity(Gravity.CENTER);
++        pageLabel.setSingleLine(true);
++        pageLabel.setClickable(true);
++        pageLabel.setOnClickListener(v -> showJumpToPageDialog());
++
++        bar.addView(pagePrevButton, new LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.MATCH_PARENT));
++        bar.addView(pageLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
++        bar.addView(pageNextButton, new LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.MATCH_PARENT));
++        bar.setVisibility(View.GONE);
++        return bar;
++    }
++
++    private TextView buildPageBarButton(String label) {
++        TextView button = new TextView(this);
++        button.setText(label);
++        button.setTextColor(0xFFFFD600);
++        button.setTextSize(20f);
++        button.setTypeface(null, Typeface.BOLD);
++        button.setGravity(Gravity.CENTER);
++        button.setClickable(true);
++        button.setFocusable(false);
++        FocusHighlight.disable(button);
++        return button;
++    }
++
++    private void updatePageBar() {
++        if (pageBar == null) {
++            return;
++        }
++        boolean show = !editMode && !allGames.isEmpty();
++        pageBar.setVisibility(show ? View.VISIBLE : View.GONE);
++        if (!show) {
++            return;
++        }
++        int pages = pageCount();
++        pageLabel.setText(getString(R.string.page_indicator, pageIndex + 1, pages, allGames.size()));
++        float alpha = pages > 1 ? 1f : 0.35f;
++        pagePrevButton.setAlpha(alpha);
++        pageNextButton.setAlpha(alpha);
++    }
++
++    private void showJumpToPageDialog() {
++        if (editMode || allGames.isEmpty()) {
++            return;
++        }
++        final int pages = pageCount();
++        final EditText input = new EditText(this);
++        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
++        input.setSingleLine(true);
++        input.setHint("1 - " + pages);
++        new AlertDialog.Builder(this)
++                .setTitle(R.string.jump_to_page)
++                .setView(input)
++                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
++                    try {
++                        int page = Integer.parseInt(input.getText().toString().trim());
++                        gotoPage(page - 1, 0);
++                    } catch (NumberFormatException ignored) {
++                    }
++                })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
++    private void showSortDialog() {
++        if (editMode) {
++            Toast.makeText(this, R.string.sort_unavailable_editing, Toast.LENGTH_SHORT).show();
++            return;
++        }
++        final String[] modes = {SORT_RECENT, SORT_NAME, SORT_SIZE_DESC, SORT_SIZE_ASC, SORT_CUSTOM};
++        final String[] labels = {
++                getString(R.string.sort_recent),
++                getString(R.string.sort_name),
++                getString(R.string.sort_size_desc),
++                getString(R.string.sort_size_asc),
++                getString(R.string.sort_custom)};
++        String current = sortMode();
++        int checked = 0;
++        for (int i = 0; i < modes.length; i++) {
++            if (modes[i].equals(current)) {
++                checked = i;
++            }
++        }
++        new AlertDialog.Builder(this)
++                .setTitle(R.string.menu_sort)
++                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
++                    getSharedPreferences(HOME_PREFS, MODE_PRIVATE).edit()
++                            .putString(KEY_SORT_MODE, modes[which]).apply();
++                    dialog.dismiss();
++                    rearrangeLibrary();
++                    Toast.makeText(this, labels[which], Toast.LENGTH_SHORT).show();
++                })
++                .setNegativeButton(android.R.string.cancel, null)
++                .show();
++    }
++
+     /**
+      * Applies the order saved by edit mode. Matches by file name rather than
+      * absolute path so a library moved between storage locations keeps its
+@@ -2447,8 +2899,11 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             }
+             value.append(game.jam.getName());
+         }
++        // A saved hand-made order only matters in the "custom" sort, so saving
++        // one switches to it.
+         getSharedPreferences(HOME_PREFS, MODE_PRIVATE)
+-                .edit().putString(KEY_GAME_ORDER, value.toString()).apply();
++                .edit().putString(KEY_GAME_ORDER, value.toString())
++                .putString(KEY_SORT_MODE, SORT_CUSTOM).apply();
+     }
+ 
+     private Bitmap loadGameIcon(File jam) {
+@@ -2728,12 +3183,27 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 gameItemViews.put(game.jam.getAbsolutePath(), cell);
+             }
+         } else {
++            // Size the rows so one page (5 games) fills the area between the top
++            // bar and the page bar without scrolling.
++            int listRowHeightPx = 0;
++            if (!editMode) {
++                DisplayMetrics listMetrics = new DisplayMetrics();
++                getWindowManager().getDefaultDisplay().getMetrics(listMetrics);
++                int viewport = (rootView != null && rootView.getHeight() > 0)
++                        ? rootView.getHeight() : listMetrics.heightPixels;
++                int available = viewport - (dp(56) + dp(12)) - (dp(12) + dp(PAGE_BAR_HEIGHT_DP))
++                        - dp(8) - LIST_PAGE_SIZE * dp(6);
++                listRowHeightPx = Math.max(dp(52), available / LIST_PAGE_SIZE);
++            }
+             for (int i = 0; i < games.size(); i++) {
+                 GameEntry game = games.get(i);
+-                LinearLayout row = createGameListRow(game, i + 1);
++                LinearLayout row = createGameListRow(game, listNumberOffset + i + 1);
++                if (listRowHeightPx > 0) {
++                    row.setMinimumHeight(listRowHeightPx);
++                }
+                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+-                lp.setMargins(0, 0, 0, dp(8));
++                lp.setMargins(0, 0, 0, dp(6));
+                 row.setLayoutParams(lp);
+                 gridContainer.addView(row);
+                 gameItemViews.put(game.jam.getAbsolutePath(), row);
+@@ -2835,7 +3305,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         LinearLayout row = new LinearLayout(this);
+         row.setOrientation(LinearLayout.HORIZONTAL);
+         row.setGravity(Gravity.CENTER_VERTICAL);
+-        row.setPadding(dp(8), dp(8), dp(8), dp(8));
++        row.setPadding(dp(8), dp(6), dp(8), dp(6));
+         GradientDrawable tile = new GradientDrawable();
+         tile.setColor(themeSurfaceColor());
+         tile.setCornerRadius(dp(8));
+@@ -2859,6 +3329,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         name.setTextColor(themeTextColor());
+         name.setTypeface(pixelifyTypeface(this, false));
+         name.setTextSize(14f);
++        name.setMaxLines(2);
++        name.setEllipsize(TextUtils.TruncateAt.END);
+         name.setPadding(dp(8), 0, dp(8), 0);
+         LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+         row.addView(name, nameParams);
+@@ -3622,7 +4094,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         updateTopBarFocus();
+         updateGameHighlight();
+         if (!currentGames.isEmpty()) {
+-            populateGrid(new ArrayList<>(currentGames));
++            // In edit mode currentGames holds the whole (possibly re-ordered) library.
++            int selectedIndex = indexOfGame(selectedGamePath);
++            allGames.clear();
++            allGames.addAll(currentGames);
++            libraryStubs = new ArrayList<>(currentGames);
++            shownSort = sortMode();
++            int size = pageSize();
++            pageIndex = (selectedIndex >= 0 && size != Integer.MAX_VALUE) ? selectedIndex / size : 0;
++            renderPage();
+         }
+         if (gridContainer != null) {
+             gridContainer.requestFocus();
+@@ -4083,7 +4563,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         target.getDrawingRect(rect);
+         gameScrollView.offsetDescendantRectToMyCoords(target, rect);
+         int topBound = gameScrollView.getScrollY() + dp(56) + dp(8);
+-        int bottomBound = gameScrollView.getScrollY() + gameScrollView.getHeight() - dp(8);
++        int bottomBound = gameScrollView.getScrollY() + gameScrollView.getHeight() - dp(8)
++                - (pageBar != null && pageBar.getVisibility() == View.VISIBLE ? dp(PAGE_BAR_HEIGHT_DP) : 0);
+         int delta = 0;
+         if (rect.top < topBound) {
+             delta = rect.top - topBound;
+@@ -4113,10 +4594,18 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             if (dx < 0) {
+                 if (column > 0) {
+                     next = index - 1;
++                } else if (!editMode) {
++                    // Left edge: previous page, same row, last column.
++                    turnPage(-1, (index / columns) * columns + (columns - 1));
++                    return;
+                 }
+             } else if (dx > 0) {
+                 if (column < columns - 1 && index + 1 < count) {
+                     next = index + 1;
++                } else if (!editMode) {
++                    // Right edge: next page, same row, first column.
++                    turnPage(1, (index / columns) * columns);
++                    return;
+                 }
+             }
+             if (dy < 0) {
+@@ -4128,6 +4617,10 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             }
+         } else if (dy != 0) {
+             next = Math.max(0, Math.min(count - 1, index + dy));
++        } else if (dx != 0 && !editMode) {
++            // List view: up/down choose a game, left/right turn the page.
++            turnPage(dx, index);
++            return;
+         }
+         if (next == index) {
+             ensureSelectedGameVisible();
+@@ -4235,6 +4728,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             requestExitEditMode();
+             return true;
+         }
++        if (isPageJumpKey(keyCode) && !editMode && topBarFocusIndex < 0
++                && !isSearchKeyboardVisible()
++                && !(searchBox != null && searchBox.getVisibility() == View.VISIBLE && searchBox.hasFocus())
++                && !(menuPopup != null && menuPopup.isShowing())) {
++            if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
++                handlePageJumpKey(keyCode);
++            }
++            return true;
++        }
+         if (!isGameNavigationKey(keyCode)) {
+             return super.dispatchKeyEvent(event);
+         }
+@@ -4508,6 +5010,58 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
+     }
+ 
++    /** 1/3 = +-10 pages, 7/9 = +-100 pages, 0 = jump to a page number, Page Up/Down = +-1 page. */
++    private static boolean isPageJumpKey(int keyCode) {
++        switch (keyCode) {
++            case KeyEvent.KEYCODE_1:
++            case KeyEvent.KEYCODE_3:
++            case KeyEvent.KEYCODE_7:
++            case KeyEvent.KEYCODE_9:
++            case KeyEvent.KEYCODE_0:
++            case KeyEvent.KEYCODE_NUMPAD_1:
++            case KeyEvent.KEYCODE_NUMPAD_3:
++            case KeyEvent.KEYCODE_NUMPAD_7:
++            case KeyEvent.KEYCODE_NUMPAD_9:
++            case KeyEvent.KEYCODE_NUMPAD_0:
++            case KeyEvent.KEYCODE_PAGE_UP:
++            case KeyEvent.KEYCODE_PAGE_DOWN:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    private void handlePageJumpKey(int keyCode) {
++        int slot = selectedSlotInPage();
++        switch (keyCode) {
++            case KeyEvent.KEYCODE_1:
++            case KeyEvent.KEYCODE_NUMPAD_1:
++                turnPage(-10, slot);
++                break;
++            case KeyEvent.KEYCODE_3:
++            case KeyEvent.KEYCODE_NUMPAD_3:
++                turnPage(10, slot);
++                break;
++            case KeyEvent.KEYCODE_7:
++            case KeyEvent.KEYCODE_NUMPAD_7:
++                turnPage(-100, slot);
++                break;
++            case KeyEvent.KEYCODE_9:
++            case KeyEvent.KEYCODE_NUMPAD_9:
++                turnPage(100, slot);
++                break;
++            case KeyEvent.KEYCODE_PAGE_UP:
++                turnPage(-1, slot);
++                break;
++            case KeyEvent.KEYCODE_PAGE_DOWN:
++                turnPage(1, slot);
++                break;
++            default:
++                showJumpToPageDialog();
++                break;
++        }
++    }
++
+     private static boolean isGameNavigationKey(int keyCode) {
+         return isGameMovementKey(keyCode) || isGameSelectKey(keyCode);
+     }
+@@ -5513,11 +6067,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         final File jam;
+         final String displayName;
+         final Bitmap icon;
++        final long modifiedMs;
++        final long sizeBytes;
+ 
+-        GameEntry(File jam, String displayName, Bitmap icon) {
++        GameEntry(File jam, String displayName, Bitmap icon, long modifiedMs, long sizeBytes) {
+             this.jam = jam;
+             this.displayName = displayName;
+             this.icon = icon;
++            this.modifiedMs = modifiedMs;
++            this.sizeBytes = sizeBytes;
+         }
+     }
+ 
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index 1c60600..b2baeb5 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -144,4 +144,17 @@
+     <string name="save_changes_save">保存</string>
+     <string name="save_changes_discard">破棄</string>
+     <string name="ui_sound">操作音</string>
++
++    <!-- Paged library -->
++    <string name="menu_sort">並べ替え</string>
++    <string name="menu_jump_page">ページ移動</string>
++    <string name="sort_recent">追加が新しい順</string>
++    <string name="sort_name">名前順 (A-Z)</string>
++    <string name="sort_size_desc">ファイルサイズ（大→小）</string>
++    <string name="sort_size_asc">ファイルサイズ（小→大）</string>
++    <string name="sort_custom">カスタム順（編集モードで保存）</string>
++    <string name="sort_unavailable_editing">編集を終了してから並べ替えてください</string>
++    <string name="page_indicator">%1$d / %2$d ページ  全%3$d件</string>
++    <string name="jump_to_page">ページ移動</string>
++    <string name="library_loading">ゲームライブラリを読み込み中…</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 34303cc..a52505e 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -144,4 +144,17 @@
+     <string name="save_changes_save">保存</string>
+     <string name="save_changes_discard">放弃</string>
+     <string name="ui_sound">界面按键音效</string>
++
++    <!-- Paged library -->
++    <string name="menu_sort">排序方式</string>
++    <string name="menu_jump_page">跳转到页码</string>
++    <string name="sort_recent">最近添加</string>
++    <string name="sort_name">名称 A-Z</string>
++    <string name="sort_size_desc">文件大小（大→小）</string>
++    <string name="sort_size_asc">文件大小（小→大）</string>
++    <string name="sort_custom">自定义顺序（编辑模式保存）</string>
++    <string name="sort_unavailable_editing">请先结束编辑再更改排序</string>
++    <string name="page_indicator">第%1$d/%2$d页  共%3$d个</string>
++    <string name="jump_to_page">跳转到页码</string>
++    <string name="library_loading">正在加载游戏库…</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index fd5a98a..1350a92 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -144,4 +144,17 @@
+     <string name="save_changes_save">儲存</string>
+     <string name="save_changes_discard">捨棄</string>
+     <string name="ui_sound">介面按鍵音效</string>
++
++    <!-- Paged library -->
++    <string name="menu_sort">排序方式</string>
++    <string name="menu_jump_page">跳轉到頁碼</string>
++    <string name="sort_recent">最近新增</string>
++    <string name="sort_name">名稱 A-Z</string>
++    <string name="sort_size_desc">檔案大小（大→小）</string>
++    <string name="sort_size_asc">檔案大小（小→大）</string>
++    <string name="sort_custom">自訂順序（編輯模式儲存）</string>
++    <string name="sort_unavailable_editing">請先結束編輯再更改排序</string>
++    <string name="page_indicator">第%1$d/%2$d頁  共%3$d個</string>
++    <string name="jump_to_page">跳轉到頁碼</string>
++    <string name="library_loading">正在載入遊戲庫…</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index a46cb97..f5d7556 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -155,4 +155,17 @@ Thank you for your interest in Pocket DoJa!
+     <string name="save_changes_save">Save</string>
+     <string name="save_changes_discard">Discard</string>
+     <string name="ui_sound">UI click sounds</string>
++
++    <!-- Paged library -->
++    <string name="menu_sort">Sort</string>
++    <string name="menu_jump_page">Go to page</string>
++    <string name="sort_recent">Recently added</string>
++    <string name="sort_name">Name (A-Z)</string>
++    <string name="sort_size_desc">File size (large to small)</string>
++    <string name="sort_size_asc">File size (small to large)</string>
++    <string name="sort_custom">Custom order (saved in edit mode)</string>
++    <string name="sort_unavailable_editing">Finish editing before changing the sort order</string>
++    <string name="page_indicator">%1$d / %2$d  (%3$d)</string>
++    <string name="jump_to_page">Go to page</string>
++    <string name="library_loading">Loading game library...</string>
+ </resources>
