@@ -19,6 +19,11 @@ jobs:
           else
             echo "::warning::仓库根目录没有 keypad_phone.patch，按原版构建"
           fi
+          # 大型游戏库补丁（必须在 keypad_phone.patch 之后应用）
+          if [ -f big_library.patch ]; then
+            git apply --ignore-whitespace big_library.patch
+            echo "大型游戏库补丁已应用"
+          fi
 
       - uses: actions/setup-java@v6
         with:

@@ -1,0 +1,377 @@
+diff --git a/app/src/main/java/opendoja/android/HomeActivity.java b/app/src/main/java/opendoja/android/HomeActivity.java
+index 5d72495..b6a34ad 100644
+--- a/app/src/main/java/opendoja/android/HomeActivity.java
++++ b/app/src/main/java/opendoja/android/HomeActivity.java
+@@ -117,7 +117,14 @@ public class HomeActivity extends Activity {
+     private String[] menuItems;
+     private String[] gameOptions;
+ 
+-    private final Map<String, Bitmap> iconCache = new ConcurrentHashMap<>();
++    // Folder scans are no longer capped at a few thousand directory entries, so a
++    // collection of several thousand games is imported completely.
++    private static final int MAX_SCAN_ENTRIES = 5_000_000;
++    private static final int MAX_SCAN_DEPTH = 16;
++    // Bounded icon cache: thousands of games must not keep thousands of bitmaps alive.
++    private final android.util.LruCache<String, Bitmap> iconCache = new android.util.LruCache<>(200);
++    private final List<LazyIcon> lazyIcons = new ArrayList<>();
++    private final java.util.Set<LazyIcon> lazyLoading = new java.util.HashSet<>();
+     private Bitmap defaultGameIcon;
+     private ExecutorService worker = Executors.newFixedThreadPool(2);
+     private EditText searchBox;
+@@ -311,6 +318,7 @@ public class HomeActivity extends Activity {
+         scroll.setFocusable(false);
+         scroll.setFocusableInTouchMode(false);
+         gameScrollView = scroll;
++        scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> updateLazyIcons());
+         scroll.addView(content, new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+         root.addView(scroll, new FrameLayout.LayoutParams(
+@@ -1924,7 +1932,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         applyDisplayOrientation(this);
+         computeGridMetrics();
+         applyTopBarScale();
+-        iconCache.clear();
++        iconCache.evictAll();
+         if (gridContainer != null) {
+             refreshGames();
+         }
+@@ -2383,7 +2391,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 } catch (IOException ignored) {
+                 }
+             }
+-            games.add(new GameEntry(jam, name, loadGameIcon(jam)));
++            games.add(new GameEntry(jam, name, null));
+         }
+         games.sort(Comparator.comparingLong((GameEntry e) -> e.jam.lastModified()).reversed());
+         applySavedGameOrder(games);
+@@ -2682,6 +2690,9 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         gridContainer.removeAllViews();
+         currentGames.clear();
+         gameItemViews.clear();
++        lazyIcons.clear();
++        lazyLoading.clear();
++        iconGeneration++;
+         if (games.isEmpty()) {
+             selectedGamePath = null;
+             emptyView.setVisibility(View.VISIBLE);
+@@ -2730,6 +2741,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         }
+ 
+         applyEditModePresentation(games);
++        gridContainer.post(this::updateLazyIcons);
+ 
+         // Restore by path (never by list index/object identity): the previous
+         // selection, then the last launched game, then the first game.
+@@ -2750,6 +2762,75 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         });
+     }
+ 
++    // ------------------------------------------------------------------
++    // Lazy game icons: only icons near the viewport are decoded and shown, so a
++    // library of thousands of games neither stalls the UI nor runs out of memory.
++    // ------------------------------------------------------------------
++
++    private int iconGeneration;
++
++    private static final class LazyIcon {
++        final ImageView view;
++        final GameEntry game;
++        final int generation;
++        boolean shown;
++
++        LazyIcon(ImageView view, GameEntry game, int generation) {
++            this.view = view;
++            this.game = game;
++            this.generation = generation;
++        }
++    }
++
++    private void bindLazyIcon(ImageView view, GameEntry game) {
++        view.setImageBitmap(defaultGameIconBitmap());
++        lazyIcons.add(new LazyIcon(view, game, iconGeneration));
++    }
++
++    private int topInScroll(View v) {
++        int top = 0;
++        View cur = v;
++        while (cur != null && cur != gameScrollView) {
++            top += cur.getTop();
++            android.view.ViewParent parent = cur.getParent();
++            cur = (parent instanceof View) ? (View) parent : null;
++        }
++        return top;
++    }
++
++    private void updateLazyIcons() {
++        if (gameScrollView == null || lazyIcons.isEmpty()) {
++            return;
++        }
++        int height = Math.max(gameScrollView.getHeight(), dp(400));
++        int lo = gameScrollView.getScrollY() - height;
++        int hi = gameScrollView.getScrollY() + 2 * height;
++        for (LazyIcon item : lazyIcons) {
++            int top = topInScroll(item.view);
++            boolean near = top + Math.max(item.view.getHeight(), dp(40)) >= lo && top <= hi;
++            if (near && !item.shown && !lazyLoading.contains(item)) {
++                lazyLoading.add(item);
++                worker.execute(() -> {
++                    if (item.generation != iconGeneration) {
++                        return;
++                    }
++                    Bitmap bmp = loadGameIcon(item.game.jam);
++                    runOnUiThread(() -> {
++                        lazyLoading.remove(item);
++                        if (item.generation != iconGeneration || bmp == null) {
++                            return;
++                        }
++                        item.view.setImageBitmap(bmp);
++                        item.shown = true;
++                    });
++                });
++            } else if (!near && item.shown) {
++                item.view.setImageBitmap(defaultGameIconBitmap());
++                item.shown = false;
++            }
++        }
++    }
++
+     private LinearLayout createGameListRow(GameEntry game, int index) {
+         LinearLayout row = new LinearLayout(this);
+         row.setOrientation(LinearLayout.HORIZONTAL);
+@@ -2770,7 +2851,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+ 
+         ImageView icon = new ImageView(this);
+         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+-        icon.setImageBitmap(game.icon);
++        bindLazyIcon(icon, game);
+         row.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+ 
+         TextView name = new TextView(this);
+@@ -3362,7 +3443,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+ 
+         ImageView icon = new ImageView(this);
+         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+-        icon.setImageBitmap(game.icon);
++        bindLazyIcon(icon, game);
+         cell.addView(icon, new LinearLayout.LayoutParams(iconSizePx, iconSizePx));
+ 
+         TextView name = new TextView(this);
+@@ -3711,7 +3792,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         dragOverlaySizePx = size;
+         ImageView bubble = new ImageView(this);
+         bubble.setScaleType(ImageView.ScaleType.FIT_CENTER);
+-        bubble.setImageBitmap(game.icon);
++        bubble.setImageBitmap(loadGameIcon(game.jam));
+         GradientDrawable background = new GradientDrawable();
+         background.setShape(GradientDrawable.OVAL);
+         background.setColor(0xF2FFFFFF);
+@@ -5063,7 +5144,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                     msg.append(", failed ").append(total.failed);
+                 }
+                 if (!total.errors.isEmpty()) {
+-                    msg.append("\n").append(String.join("\n", total.errors));
++                    msg.append("\n").append(summarizeErrors(total.errors));
+                 }
+                 Toast.makeText(this, msg.toString(),
+                         total.errors.isEmpty() ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+@@ -5074,7 +5155,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+ 
+     private List<DiscoveredFolder> scanJamFolders(Uri treeUri, String parentDocId, int depth, int[] counter) {
+         List<DiscoveredFolder> result = new ArrayList<>();
+-        if (depth > 8 || counter[0] > 50000 || parentDocId == null) {
++        if (depth > MAX_SCAN_DEPTH || counter[0] > MAX_SCAN_ENTRIES || parentDocId == null) {
+             return result;
+         }
+         ContentResolver resolver = getContentResolver();
+@@ -5092,7 +5173,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             }
+             while (cursor.moveToNext()) {
+                 counter[0]++;
+-                if (counter[0] > 50000) {
++                if (counter[0] > MAX_SCAN_ENTRIES) {
+                     break;
+                 }
+                 String docId = cursor.getString(0);
+@@ -5196,13 +5277,6 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         Map<String, Child> toCopy = new LinkedHashMap<>();
+         for (String jamName : jamNames) {
+             String base = stripExtension(jamName);
+-            // Duplicate detection: skip if a game with the same jam name is already imported.
+-            File existingJam = new File(JamAssets.gamesDir(this), jamName.toLowerCase(java.util.Locale.ROOT));
+-            if (existingJam.exists()) {
+-                result.skipped++;
+-                result.errors.add(jamName + ": already imported, skipped");
+-                continue;
+-            }
+             List<String> reasons = new ArrayList<>();
+ 
+             String jarName = findChild(childDocs, base + ".jar");
+@@ -5252,10 +5326,30 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 continue;
+             }
+ 
+-            toCopy.put(jamName.toLowerCase(), childDocs.get(jamName.toLowerCase()));
+-            toCopy.put((base + ".jar").toLowerCase(), childDocs.get(jarName.toLowerCase()));
++            // Same file name + identical jar = real duplicate (skip). Same file name but a
++            // different jar = a different game: import it under a unique name.
++            String destBase = base.toLowerCase(java.util.Locale.ROOT);
++            File gamesDirNow = JamAssets.gamesDir(this);
++            Child jarChild = childDocs.get(jarName.toLowerCase());
++            boolean duplicate = false;
++            for (int n = 2; new File(gamesDirNow, destBase + ".jam").exists()
++                    || toCopy.containsKey(destBase + ".jam"); n++) {
++                File existingJar = new File(gamesDirNow, destBase + ".jar");
++                if (existingJar.isFile() && sameContentAsDocument(treeUri, existingJar, jarChild)) {
++                    duplicate = true;
++                    break;
++                }
++                destBase = base.toLowerCase(java.util.Locale.ROOT) + "_" + n;
++            }
++            if (duplicate) {
++                result.skipped++;
++                result.errors.add(jamName + ": already imported, skipped");
++                continue;
++            }
++            toCopy.put(destBase + ".jam", childDocs.get(jamName.toLowerCase()));
++            toCopy.put(destBase + ".jar", jarChild);
+             if (spName != null) {
+-                toCopy.put((base + ".sp").toLowerCase(), childDocs.get(spName.toLowerCase()));
++                toCopy.put(destBase + ".sp", childDocs.get(spName.toLowerCase()));
+             }
+             result.games++;
+         }
+@@ -5307,6 +5401,59 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         return result;
+     }
+ 
++    private static boolean sameFileContent(File a, File b) {
++        if (a.length() != b.length()) return false;
++        try (java.io.InputStream x = new java.io.BufferedInputStream(new java.io.FileInputStream(a));
++             java.io.InputStream y = new java.io.BufferedInputStream(new java.io.FileInputStream(b))) {
++            return streamsEqual(x, y);
++        } catch (java.io.IOException e) {
++            return false;
++        }
++    }
++
++    private boolean sameContentAsDocument(Uri treeUri, File existing, Child doc) {
++        if (doc == null) return false;
++        Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.documentId);
++        try (java.io.InputStream x = new java.io.BufferedInputStream(new java.io.FileInputStream(existing));
++             java.io.InputStream y = getContentResolver().openInputStream(documentUri)) {
++            if (y == null) return false;
++            return streamsEqual(x, new java.io.BufferedInputStream(y));
++        } catch (java.io.IOException | RuntimeException e) {
++            return false;
++        }
++    }
++
++    private static boolean streamsEqual(java.io.InputStream x, java.io.InputStream y) throws java.io.IOException {
++        byte[] b1 = new byte[8192];
++        byte[] b2 = new byte[8192];
++        while (true) {
++            int n1 = readFully(x, b1);
++            int n2 = readFully(y, b2);
++            if (n1 != n2) return false;
++            if (n1 <= 0) return true;
++            for (int i = 0; i < n1; i++) {
++                if (b1[i] != b2[i]) return false;
++            }
++        }
++    }
++
++    private static int readFully(java.io.InputStream in, byte[] buf) throws java.io.IOException {
++        int total = 0;
++        while (total < buf.length) {
++            int r = in.read(buf, total, buf.length - total);
++            if (r < 0) break;
++            total += r;
++        }
++        return total;
++    }
++
++    /** Keeps the import summary readable when thousands of games are processed. */
++    private static String summarizeErrors(List<String> errors) {
++        int max = 12;
++        if (errors.size() <= max) return String.join("\n", errors);
++        return String.join("\n", errors.subList(0, max)) + "\n... (+" + (errors.size() - max) + " more)";
++    }
++
+     private boolean jamDeclaresScratchpad(Uri treeUri, Child jamChild) {
+         if (jamChild == null) {
+             return true;
+@@ -5632,7 +5779,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                                     msg.append("Imported ").append(total.games).append(" game(s)");
+                                     if (total.skipped > 0) msg.append(", skipped ").append(total.skipped).append(" duplicate(s)");
+                                     if (total.failed > 0) msg.append(", failed ").append(total.failed);
+-                                    if (!total.errors.isEmpty()) msg.append("\n").append(String.join("\n", total.errors));
++                                    if (!total.errors.isEmpty()) msg.append("\n").append(summarizeErrors(total.errors));
+                                     Toast.makeText(this, msg.toString(),
+                                             total.errors.isEmpty() ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+                                     refreshGames();
+@@ -5653,14 +5800,14 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+     }
+ 
+     private void scanJamFoldersFiles(File dir, int depth, int[] counter, List<File> result) {
+-        if (dir == null || !dir.isDirectory() || depth > 8 || counter[0] > 50000) return;
++        if (dir == null || !dir.isDirectory() || depth > MAX_SCAN_DEPTH || counter[0] > MAX_SCAN_ENTRIES) return;
+         File[] children = dir.listFiles();
+         if (children == null) return;
+         boolean hasJam = false;
+         List<File> subdirs = new ArrayList<>();
+         for (File c : children) {
+             counter[0]++;
+-            if (counter[0] > 50000) break;
++            if (counter[0] > MAX_SCAN_ENTRIES) break;
+             if (c.isDirectory()) subdirs.add(c);
+             else if (c.isFile() && c.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jam")) hasJam = true;
+         }
+@@ -5697,12 +5844,6 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         Map<String, File> toCopy = new LinkedHashMap<>();
+         for (String jamName : jamNames) {
+             String base = stripExtension(jamName);
+-            File existingJam = new File(JamAssets.gamesDir(this), jamName.toLowerCase(java.util.Locale.ROOT));
+-            if (existingJam.exists()) {
+-                result.skipped++;
+-                result.errors.add(jamName + ": already imported, skipped");
+-                continue;
+-            }
+             List<String> reasons = new ArrayList<>();
+             String jarName = null;
+             File jarFile = childFiles.get((base + ".jar").toLowerCase(java.util.Locale.ROOT));
+@@ -5745,13 +5886,30 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 continue;
+             }
+ 
+-            toCopy.put(jamName.toLowerCase(java.util.Locale.ROOT), childFiles.get(jamName.toLowerCase(java.util.Locale.ROOT)));
+-            if (jarName != null) {
+-                File jf = childFiles.get(jarName.toLowerCase(java.util.Locale.ROOT));
+-                if (jf != null) toCopy.put((base + ".jar").toLowerCase(java.util.Locale.ROOT), jf);
++            File jarSrcFile = jarName == null ? null : childFiles.get(jarName.toLowerCase(java.util.Locale.ROOT));
++            // Same file name + identical jar = real duplicate (skip). Same file name but a
++            // different jar = a different game: import it under a unique name.
++            String destBase = base.toLowerCase(java.util.Locale.ROOT);
++            File gamesDirNow = JamAssets.gamesDir(this);
++            boolean duplicate = false;
++            for (int n = 2; new File(gamesDirNow, destBase + ".jam").exists()
++                    || toCopy.containsKey(destBase + ".jam"); n++) {
++                File existingJar = new File(gamesDirNow, destBase + ".jar");
++                if (jarSrcFile != null && existingJar.isFile() && sameFileContent(existingJar, jarSrcFile)) {
++                    duplicate = true;
++                    break;
++                }
++                destBase = base.toLowerCase(java.util.Locale.ROOT) + "_" + n;
++            }
++            if (duplicate) {
++                result.skipped++;
++                result.errors.add(jamName + ": already imported, skipped");
++                continue;
+             }
++            toCopy.put(destBase + ".jam", childFiles.get(jamName.toLowerCase(java.util.Locale.ROOT)));
++            if (jarSrcFile != null) toCopy.put(destBase + ".jar", jarSrcFile);
+             if (spSrc != null) {
+-                toCopy.put((base + ".sp").toLowerCase(java.util.Locale.ROOT), spSrc);
++                toCopy.put(destBase + ".sp", spSrc);
+             }
+             result.games++;
+         }
