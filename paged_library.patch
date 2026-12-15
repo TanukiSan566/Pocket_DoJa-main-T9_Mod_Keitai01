@@ -1,8 +1,8 @@
 diff --git a/app/src/main/java/opendoja/android/HomeActivity.java b/app/src/main/java/opendoja/android/HomeActivity.java
-index b6a34ad..91568c6 100644
+index b6a34ad..fbecc51 100644
 --- a/app/src/main/java/opendoja/android/HomeActivity.java
 +++ b/app/src/main/java/opendoja/android/HomeActivity.java
-@@ -189,6 +189,35 @@ public class HomeActivity extends Activity {
+@@ -189,6 +189,48 @@ public class HomeActivity extends Activity {
  
      private ScrollView gameScrollView;
      private final List<GameEntry> currentGames = new ArrayList<>();
@@ -32,13 +32,26 @@ index b6a34ad..91568c6 100644
 +    private String shownQuery = "";
 +    private String shownSort;
 +    private LinearLayout pageBar;
++    // A-Z / kana index strip on the right edge (name sort only).
++    private static final int INDEX_BAR_WIDTH_DP = 28;
++    private static final String[] INDEX_LABELS = {"#",
++            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
++            "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
++            "\u3042", "\u304B", "\u3055", "\u305F", "\u306A", "\u306F", "\u307E", "\u3084", "\u3089", "\u308F",
++            "\u4ED6"};
++    private LinearLayout indexBar;
++    private final TextView[] indexLetters = new TextView[5];
++    private int indexWindowStart;
++    private int indexShownBucket = -1;
++    private float indexTouchAnchorY;
++    private boolean indexTouchMoved;
 +    private TextView pageLabel;
 +    private TextView pagePrevButton;
 +    private TextView pageNextButton;
      private final Map<String, View> gameItemViews = new LinkedHashMap<>();
      private String selectedGamePath;
      private long lastNavDownTime = 0L;
-@@ -291,10 +320,10 @@ public class HomeActivity extends Activity {
+@@ -291,10 +333,10 @@ public class HomeActivity extends Activity {
          LinearLayout content = new LinearLayout(this);
          content.setOrientation(LinearLayout.VERTICAL);
          // Add top padding to account for fixed top bar
@@ -51,7 +64,7 @@ index b6a34ad..91568c6 100644
          emptyView.setTextColor(0xFFBBBBBB);
          emptyView.setTextSize(15f);
          emptyView.setGravity(Gravity.CENTER);
-@@ -331,6 +360,12 @@ public class HomeActivity extends Activity {
+@@ -331,6 +373,20 @@ public class HomeActivity extends Activity {
          topBarParams.gravity = Gravity.TOP;
          root.addView(fixedTopBar, topBarParams);
  
@@ -61,10 +74,18 @@ index b6a34ad..91568c6 100644
 +        pageBarParams.gravity = Gravity.BOTTOM;
 +        root.addView(pageBar, pageBarParams);
 +
++        indexBar = buildIndexBar();
++        FrameLayout.LayoutParams indexBarParams = new FrameLayout.LayoutParams(
++                dp(INDEX_BAR_WIDTH_DP), FrameLayout.LayoutParams.MATCH_PARENT);
++        indexBarParams.gravity = Gravity.RIGHT;
++        indexBarParams.topMargin = dp(56);
++        indexBarParams.bottomMargin = dp(PAGE_BAR_HEIGHT_DP);
++        root.addView(indexBar, indexBarParams);
++
          rootView = root;
          searchKeyboard = buildSearchKeyboard();
          FrameLayout.LayoutParams keyboardParams = new FrameLayout.LayoutParams(
-@@ -617,7 +652,7 @@ public class HomeActivity extends Activity {
+@@ -617,7 +673,7 @@ public class HomeActivity extends Activity {
              @Override
              public void onTextChanged(CharSequence s, int start, int before, int count) {
                  searchQuery = s == null ? "" : s.toString().trim();
@@ -73,7 +94,7 @@ index b6a34ad..91568c6 100644
              }
  
              @Override
-@@ -654,7 +689,7 @@ public class HomeActivity extends Activity {
+@@ -654,7 +710,7 @@ public class HomeActivity extends Activity {
          viewToggleButton.setOnClickListener(v -> {
              setGridView(!isGridView());
              updateViewToggleIcon();
@@ -82,7 +103,7 @@ index b6a34ad..91568c6 100644
          });
          bar.addView(viewToggleButton, new LinearLayout.LayoutParams(
                  LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
-@@ -1435,44 +1470,18 @@ public class HomeActivity extends Activity {
+@@ -1435,44 +1491,18 @@ public class HomeActivity extends Activity {
          panel.setCornerRadius(dp(8));
          menu.setBackground(panel);
  
@@ -134,7 +155,7 @@ index b6a34ad..91568c6 100644
                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
          }
  
-@@ -1492,8 +1501,48 @@ public class HomeActivity extends Activity {
+@@ -1492,8 +1522,48 @@ public class HomeActivity extends Activity {
          menuPopup = popup;
      }
  
@@ -183,7 +204,7 @@ index b6a34ad..91568c6 100644
              case 0:
                  pickImportFolder();
                  break;
-@@ -2064,12 +2113,12 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2064,12 +2134,12 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
      /** Icon size derives from physical PPI; the grid is a fixed 5 columns per row. */
      private boolean isGridView() {
          SharedPreferences prefs = getSharedPreferences("home", MODE_PRIVATE);
@@ -198,7 +219,7 @@ index b6a34ad..91568c6 100644
      }
      private static android.media.MediaPlayer bgmPlayer;
      private static MldBgmPlayer mldBgm;
-@@ -2352,62 +2401,465 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2352,62 +2422,653 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
              populateGrid(new ArrayList<>(currentGames));
              return;
          }
@@ -267,7 +288,10 @@ index b6a34ad..91568c6 100644
 +                saveLibraryIndex(fresh);
 +            }
 +            return games;
-+        }
+         }
+-        List<GameEntry> games = new ArrayList<>(jams.length);
+-        for (File jam : jams) {
+-            String name = stripExtension(jam.getName());
 +    }
 +
 +    private String resolveDisplayName(File jam, File nameFile) {
@@ -281,10 +305,7 @@ index b6a34ad..91568c6 100644
 +            }
 +        } catch (IOException | RuntimeException exception) {
 +            opendoja.host.OpenDoJaLog.warn(HomeActivity.class, "cannot read jam metadata: " + jam.getName(), exception);
-         }
--        List<GameEntry> games = new ArrayList<>(jams.length);
--        for (File jam : jams) {
--            String name = stripExtension(jam.getName());
++        }
 +        if (nameFile.exists()) {
              try {
 -                Properties properties = JamMetadataResolver.loadJamProperties(java.nio.file.Paths.get(jam.getAbsolutePath()));
@@ -354,14 +375,14 @@ index b6a34ad..91568c6 100644
 +        } catch (IOException | RuntimeException exception) {
 +            tmp.delete();
 +            return;
++        }
++        if (!tmp.renameTo(file)) {
++            file.delete();
++            tmp.renameTo(file);
          }
 -        games.sort(Comparator.comparingLong((GameEntry e) -> e.jam.lastModified()).reversed());
 -        applySavedGameOrder(games);
 -        if (!searchQuery.isEmpty()) {
-+        if (!tmp.renameTo(file)) {
-+            file.delete();
-+            tmp.renameTo(file);
-+        }
 +    }
 +
 +    /** Search filter + the chosen sort order. Pure in-memory work, cheap enough for every keystroke. */
@@ -385,11 +406,16 @@ index b6a34ad..91568c6 100644
 +            final java.text.Collator collator = java.text.Collator.getInstance(Locale.JAPANESE);
 +            collator.setStrength(java.text.Collator.PRIMARY);
 +            games.sort((a, b) -> {
++                int bucketA = letterBucket(a.displayName);
++                int bucketB = letterBucket(b.displayName);
++                if (bucketA != bucketB) {
++                    return bucketA < bucketB ? -1 : 1;
+                 }
 +                int c = collator.compare(a.displayName == null ? "" : a.displayName,
 +                        b.displayName == null ? "" : b.displayName);
 +                if (c != 0) {
 +                    return c;
-                 }
++                }
 +                return a.jam.getName().compareToIgnoreCase(b.jam.getName());
 +            });
 +        } else if (SORT_SIZE_DESC.equals(mode)) {
@@ -417,9 +443,9 @@ index b6a34ad..91568c6 100644
 +        String mode = prefs.getString(KEY_SORT_MODE, null);
 +        if (mode == null) {
 +            // Libraries that already have a hand-made order keep it until another
-+            // sort is picked; everyone else starts on "recently added".
++            // sort is picked; everyone else starts on name order (needed by the index strip).
 +            String saved = prefs.getString(KEY_GAME_ORDER, "");
-+            return (saved == null || saved.isEmpty()) ? SORT_RECENT : SORT_CUSTOM;
++            return (saved == null || saved.isEmpty()) ? SORT_NAME : SORT_CUSTOM;
 +        }
 +        return mode;
 +    }
@@ -507,6 +533,12 @@ index b6a34ad..91568c6 100644
 +        int from = size == Integer.MAX_VALUE ? 0 : pageIndex * size;
 +        int to = size == Integer.MAX_VALUE ? total : Math.min(total, from + size);
 +        listNumberOffset = from;
++        if (gridContainer != null && gridContainer.getParent() instanceof View) {
++            // Keep the rows clear of the index strip.
++            ((View) gridContainer.getParent()).setPadding(dp(12), dp(56) + dp(12),
++                    dp(12) + (indexBarVisible() ? dp(INDEX_BAR_WIDTH_DP) : 0),
++                    dp(12) + dp(PAGE_BAR_HEIGHT_DP));
++        }
 +        populateGrid(new ArrayList<>(allGames.subList(from, to)));
 +        updatePageBar();
 +        schedulePrefetch();
@@ -585,6 +617,182 @@ index b6a34ad..91568c6 100644
 +        }), 250L);
 +    }
 +
++    /**
++     * Index strip bucket of a game name: 0 = digits/symbols, 1-26 = A-Z,
++     * 27-36 = kana rows (a ka sa ta na ha ma ya ra wa), 37 = everything else.
++     */
++    private static int letterBucket(String name) {
++        if (name == null) {
++            return 0;
++        }
++        String n = java.text.Normalizer.normalize(name.trim(), java.text.Normalizer.Form.NFKD);
++        if (n.isEmpty()) {
++            return 0;
++        }
++        char c = n.charAt(0);
++        if (c >= 'a' && c <= 'z') {
++            c = (char) (c - 'a' + 'A');
++        }
++        if (c >= 'A' && c <= 'Z') {
++            return 1 + (c - 'A');
++        }
++        if (c < 0x80) {
++            return 0;
++        }
++        if (c >= 0x30A1 && c <= 0x30F6) {
++            c = (char) (c - 0x60); // katakana -> hiragana
++        }
++        if (c >= 0x3041 && c <= 0x304A) return 27;
++        if (c >= 0x304B && c <= 0x3054) return 28;
++        if (c >= 0x3055 && c <= 0x305E) return 29;
++        if (c >= 0x305F && c <= 0x3069) return 30;
++        if (c >= 0x306A && c <= 0x306E) return 31;
++        if (c >= 0x306F && c <= 0x307D) return 32;
++        if (c >= 0x307E && c <= 0x3082) return 33;
++        if (c >= 0x3083 && c <= 0x3088) return 34;
++        if (c >= 0x3089 && c <= 0x308D) return 35;
++        if (c >= 0x308E && c <= 0x3093) return 36;
++        return 37;
++    }
++
++    private boolean indexBarVisible() {
++        return !editMode && !allGames.isEmpty() && SORT_NAME.equals(sortMode());
++    }
++
++    private LinearLayout buildIndexBar() {
++        LinearLayout bar = new LinearLayout(this);
++        bar.setOrientation(LinearLayout.VERTICAL);
++        bar.setBackgroundColor(0x6610131A);
++        for (int i = 0; i < indexLetters.length; i++) {
++            TextView letter = new TextView(this);
++            letter.setGravity(Gravity.CENTER);
++            letter.setIncludeFontPadding(false);
++            indexLetters[i] = letter;
++            bar.addView(letter, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
++        }
++        bar.setClickable(true);
++        bar.setOnTouchListener((v, event) -> handleIndexTouch(event));
++        bar.setVisibility(View.GONE);
++        return bar;
++    }
++
++    /** Tap a letter to jump to it; drag up/down to step through the letters. */
++    private boolean handleIndexTouch(android.view.MotionEvent event) {
++        if (indexBar == null || indexBar.getHeight() <= 0) {
++            return false;
++        }
++        float cell = indexBar.getHeight() / (float) indexLetters.length;
++        switch (event.getActionMasked()) {
++            case android.view.MotionEvent.ACTION_DOWN:
++                indexTouchAnchorY = event.getY();
++                indexTouchMoved = false;
++                return true;
++            case android.view.MotionEvent.ACTION_MOVE: {
++                float dy = event.getY() - indexTouchAnchorY;
++                if (Math.abs(dy) >= cell * 0.8f) {
++                    stepLetter(dy > 0 ? 1 : -1);
++                    indexTouchAnchorY = event.getY();
++                    indexTouchMoved = true;
++                }
++                return true;
++            }
++            case android.view.MotionEvent.ACTION_UP:
++                if (!indexTouchMoved) {
++                    int slot = Math.max(0, Math.min(indexLetters.length - 1, (int) (event.getY() / cell)));
++                    jumpToBucket(indexWindowStart + slot);
++                }
++                return true;
++            default:
++                return true;
++        }
++    }
++
++    private int currentBucket() {
++        int slot = indexOfGame(selectedGamePath);
++        if (slot >= 0) {
++            return letterBucket(currentGames.get(slot).displayName);
++        }
++        return currentGames.isEmpty() ? 0 : letterBucket(currentGames.get(0).displayName);
++    }
++
++    /** Five letters around the current one; the current letter is drawn large. */
++    private void updateIndexBar() {
++        if (indexBar == null) {
++            return;
++        }
++        boolean show = indexBarVisible();
++        indexBar.setVisibility(show ? View.VISIBLE : View.GONE);
++        if (!show) {
++            indexShownBucket = -1;
++            return;
++        }
++        int current = currentBucket();
++        if (current == indexShownBucket) {
++            return;
++        }
++        indexShownBucket = current;
++        int start = Math.max(0, Math.min(INDEX_LABELS.length - indexLetters.length, current - 1));
++        indexWindowStart = start;
++        for (int i = 0; i < indexLetters.length; i++) {
++            int bucket = start + i;
++            boolean selected = bucket == current;
++            TextView letter = indexLetters[i];
++            letter.setText(INDEX_LABELS[bucket]);
++            letter.setTextSize(selected ? 32f : 15f);
++            letter.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
++            letter.setTextColor(selected ? 0xFFFFD600 : 0xFFCCCCCC);
++        }
++    }
++
++    /** First index whose bucket is >= the given one (allGames is bucket-sorted in name order). */
++    private int lowerBoundBucket(int bucket) {
++        int lo = 0;
++        int hi = allGames.size();
++        while (lo < hi) {
++            int mid = (lo + hi) >>> 1;
++            if (letterBucket(allGames.get(mid).displayName) < bucket) {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
++        }
++        return lo;
++    }
++
++    private void gotoIndex(int index) {
++        int size = pageSize();
++        if (size == Integer.MAX_VALUE || allGames.isEmpty()) {
++            return;
++        }
++        int clamped = Math.max(0, Math.min(allGames.size() - 1, index));
++        gotoPage(clamped / size, clamped % size);
++    }
++
++    private void jumpToBucket(int bucket) {
++        gotoIndex(lowerBoundBucket(bucket));
++    }
++
++    /** Jumps to the first game of the next (+1) or previous (-1) non-empty letter, wrapping around. */
++    private void stepLetter(int direction) {
++        if (allGames.isEmpty()) {
++            return;
++        }
++        int current = currentBucket();
++        int target;
++        if (direction > 0) {
++            target = lowerBoundBucket(current + 1);
++            if (target >= allGames.size()) {
++                target = 0;
++            }
++        } else {
++            int first = lowerBoundBucket(current);
++            int lastIndex = first <= 0 ? allGames.size() - 1 : first - 1;
++            target = lowerBoundBucket(letterBucket(allGames.get(lastIndex).displayName));
++        }
++        gotoIndex(target);
++    }
++
 +    private LinearLayout buildPageBar() {
 +        LinearLayout bar = new LinearLayout(this);
 +        bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -630,6 +838,7 @@ index b6a34ad..91568c6 100644
 +        }
 +        boolean show = !editMode && !allGames.isEmpty();
 +        pageBar.setVisibility(show ? View.VISIBLE : View.GONE);
++        updateIndexBar();
 +        if (!show) {
 +            return;
 +        }
@@ -698,7 +907,7 @@ index b6a34ad..91568c6 100644
      /**
       * Applies the order saved by edit mode. Matches by file name rather than
       * absolute path so a library moved between storage locations keeps its
-@@ -2447,8 +2899,11 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2447,8 +3108,11 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
              }
              value.append(game.jam.getName());
          }
@@ -711,7 +920,16 @@ index b6a34ad..91568c6 100644
      }
  
      private Bitmap loadGameIcon(File jam) {
-@@ -2728,12 +3183,27 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2708,7 +3372,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             // Live display width; see computeGridMetrics for why Resources is avoided.
+             DisplayMetrics dm = new DisplayMetrics();
+             getWindowManager().getDefaultDisplay().getMetrics(dm);
+-            int contentWidth = dm.widthPixels - dp(48);
++            int contentWidth = dm.widthPixels - dp(48) - (indexBarVisible() ? dp(INDEX_BAR_WIDTH_DP) : 0);
+             int cellSize = (contentWidth - (columns + 1) * marginPx) / columns;
+             if (cellSize < dp(48)) cellSize = dp(48);
+             LinearLayout row = null;
+@@ -2728,12 +3392,27 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
                  gameItemViews.put(game.jam.getAbsolutePath(), cell);
              }
          } else {
@@ -741,7 +959,7 @@ index b6a34ad..91568c6 100644
                  row.setLayoutParams(lp);
                  gridContainer.addView(row);
                  gameItemViews.put(game.jam.getAbsolutePath(), row);
-@@ -2835,7 +3305,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2835,7 +3514,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
          LinearLayout row = new LinearLayout(this);
          row.setOrientation(LinearLayout.HORIZONTAL);
          row.setGravity(Gravity.CENTER_VERTICAL);
@@ -750,7 +968,7 @@ index b6a34ad..91568c6 100644
          GradientDrawable tile = new GradientDrawable();
          tile.setColor(themeSurfaceColor());
          tile.setCornerRadius(dp(8));
-@@ -2859,6 +3329,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -2859,6 +3538,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
          name.setTextColor(themeTextColor());
          name.setTypeface(pixelifyTypeface(this, false));
          name.setTextSize(14f);
@@ -759,7 +977,15 @@ index b6a34ad..91568c6 100644
          name.setPadding(dp(8), 0, dp(8), 0);
          LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
          row.addView(name, nameParams);
-@@ -3622,7 +4094,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -3519,6 +4200,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                     && !entry.getKey().equals(dragGamePath);
+             applyGameItemBackground(entry.getValue(), selected, dropTarget);
+         }
++        updateIndexBar();
+     }
+ 
+     private void applyGameItemBackground(View item, boolean selected, boolean dropTarget) {
+@@ -3622,7 +4304,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
          updateTopBarFocus();
          updateGameHighlight();
          if (!currentGames.isEmpty()) {
@@ -776,7 +1002,7 @@ index b6a34ad..91568c6 100644
          }
          if (gridContainer != null) {
              gridContainer.requestFocus();
-@@ -4083,7 +4563,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -4083,7 +4773,8 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
          target.getDrawingRect(rect);
          gameScrollView.offsetDescendantRectToMyCoords(target, rect);
          int topBound = gameScrollView.getScrollY() + dp(56) + dp(8);
@@ -786,7 +1012,7 @@ index b6a34ad..91568c6 100644
          int delta = 0;
          if (rect.top < topBound) {
              delta = rect.top - topBound;
-@@ -4113,10 +4594,18 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -4113,10 +4804,18 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
              if (dx < 0) {
                  if (column > 0) {
                      next = index - 1;
@@ -805,7 +1031,7 @@ index b6a34ad..91568c6 100644
                  }
              }
              if (dy < 0) {
-@@ -4128,6 +4617,10 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -4128,6 +4827,10 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
              }
          } else if (dy != 0) {
              next = Math.max(0, Math.min(count - 1, index + dy));
@@ -816,11 +1042,12 @@ index b6a34ad..91568c6 100644
          }
          if (next == index) {
              ensureSelectedGameVisible();
-@@ -4235,6 +4728,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -4235,6 +4938,16 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
              requestExitEditMode();
              return true;
          }
-+        if (isPageJumpKey(keyCode) && !editMode && topBarFocusIndex < 0
++        if ((isPageJumpKey(keyCode) || (isLetterJumpKey(keyCode) && indexBarVisible()))
++                && !editMode && topBarFocusIndex < 0
 +                && !isSearchKeyboardVisible()
 +                && !(searchBox != null && searchBox.getVisibility() == View.VISIBLE && searchBox.hasFocus())
 +                && !(menuPopup != null && menuPopup.isShowing())) {
@@ -832,7 +1059,7 @@ index b6a34ad..91568c6 100644
          if (!isGameNavigationKey(keyCode)) {
              return super.dispatchKeyEvent(event);
          }
-@@ -4508,6 +5010,58 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -4508,6 +5221,72 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
                  || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
      }
  
@@ -857,6 +1084,12 @@ index b6a34ad..91568c6 100644
 +        }
 +    }
 +
++    /** 2 / 8 = previous / next letter while the index strip is shown. */
++    private static boolean isLetterJumpKey(int keyCode) {
++        return keyCode == KeyEvent.KEYCODE_2 || keyCode == KeyEvent.KEYCODE_8
++                || keyCode == KeyEvent.KEYCODE_NUMPAD_2 || keyCode == KeyEvent.KEYCODE_NUMPAD_8;
++    }
++
 +    private void handlePageJumpKey(int keyCode) {
 +        int slot = selectedSlotInPage();
 +        switch (keyCode) {
@@ -876,6 +1109,14 @@ index b6a34ad..91568c6 100644
 +            case KeyEvent.KEYCODE_NUMPAD_9:
 +                turnPage(100, slot);
 +                break;
++            case KeyEvent.KEYCODE_2:
++            case KeyEvent.KEYCODE_NUMPAD_2:
++                stepLetter(-1);
++                break;
++            case KeyEvent.KEYCODE_8:
++            case KeyEvent.KEYCODE_NUMPAD_8:
++                stepLetter(1);
++                break;
 +            case KeyEvent.KEYCODE_PAGE_UP:
 +                turnPage(-1, slot);
 +                break;
@@ -891,7 +1132,7 @@ index b6a34ad..91568c6 100644
      private static boolean isGameNavigationKey(int keyCode) {
          return isGameMovementKey(keyCode) || isGameSelectKey(keyCode);
      }
-@@ -5513,11 +6067,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+@@ -5513,11 +6292,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
          final File jam;
          final String displayName;
          final Bitmap icon;
