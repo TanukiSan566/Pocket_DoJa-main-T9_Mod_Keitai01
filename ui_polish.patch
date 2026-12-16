@@ -1,0 +1,975 @@
+diff --git a/app/src/main/java/opendoja/android/HomeActivity.java b/app/src/main/java/opendoja/android/HomeActivity.java
+index fbecc51..ecdef31 100644
+--- a/app/src/main/java/opendoja/android/HomeActivity.java
++++ b/app/src/main/java/opendoja/android/HomeActivity.java
+@@ -222,12 +222,13 @@ public class HomeActivity extends Activity {
+             "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+             "\u3042", "\u304B", "\u3055", "\u305F", "\u306A", "\u306F", "\u307E", "\u3084", "\u3089", "\u308F",
+             "\u4ED6"};
+-    private LinearLayout indexBar;
+-    private final TextView[] indexLetters = new TextView[5];
+-    private int indexWindowStart;
+-    private int indexShownBucket = -1;
+-    private float indexTouchAnchorY;
+-    private boolean indexTouchMoved;
++    private IndexScrubberView indexBar;
++    // Set whenever allGames changes so the letters that have games are recounted.
++    private boolean indexActiveDirty = true;
++    // Left soft key: tap = game menu, hold = main menu (sort / jump / import ...).
++    private boolean softLeftPressed;
++    private boolean softLeftLongPressed;
++    private Runnable softLeftLongPressRunnable;
+     private TextView pageLabel;
+     private TextView pagePrevButton;
+     private TextView pageNextButton;
+@@ -771,59 +772,137 @@ public class HomeActivity extends Activity {
+      * captured when the LocaleHelper configuration context was created and
+      * therefore report stale values after an orientation change.
+      */
++    private static final int TOP_BAR_MAX_LEVEL = 4;
++    // Progressively tighter layouts, tried in order until the whole bar fits on
++    // one line: horizontal padding, title size, mascot visibility, button icon size.
++    private static final float[] TOP_BAR_PAD_K = {1f, 0.6f, 0.6f, 0.5f, 0.4f};
++    private static final float[] TOP_BAR_TITLE_K = {1f, 1f, 0.82f, 0.72f, 0.62f};
++    private static final int[] TOP_BAR_ICON_DP = {28, 24, 22, 20, 18};
++    private int topBarIconPx;
++
+     private void applyTopBarScale() {
+         DisplayMetrics dm = new DisplayMetrics();
+         getWindowManager().getDefaultDisplay().getMetrics(dm);
+         float widthDp = dm.widthPixels / dm.density;
+         topBarScale = Math.min(1f, Math.max(0.55f, widthDp / 600f));
+         if (titleView != null) {
+-            titleView.setTextSize(24f * topBarScale);
+-            titleView.setPadding(scaledDp(16, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            titleView.setMaxWidth(Integer.MAX_VALUE);
++        }
++        // On a small screen the title, clock, status icons and four buttons do not
++        // all fit at full size, and the buttons on the far right used to be pushed
++        // off the edge. Tighten step by step until everything is on screen.
++        for (int level = 0; level <= TOP_BAR_MAX_LEVEL; level++) {
++            applyTopBarLevel(level);
++            if (level == TOP_BAR_MAX_LEVEL || topBarContentWidth() <= dm.widthPixels) {
++                break;
++            }
++        }
++        // Safety net: anything still left over is taken from the title (it is
++        // ellipsized), never from the buttons.
++        if (titleView != null) {
++            titleView.setMaxWidth(Integer.MAX_VALUE);
++            int overflow = topBarContentWidth() - dm.widthPixels;
++            if (overflow > 0) {
++                titleView.setMaxWidth(Math.max(0, naturalWidth(titleView) - overflow));
++            }
++        }
++        if (fixedTopBar != null) {
++            fixedTopBar.requestLayout();
++        }
++    }
++
++    private void applyTopBarLevel(int level) {
++        float s = topBarScale;
++        float pk = TOP_BAR_PAD_K[level];
++        float tk = TOP_BAR_TITLE_K[level];
++        topBarIconPx = dp(TOP_BAR_ICON_DP[level]);
++        int indicatorSize = scaledDp(33, s * (level >= 3 ? 0.85f : 1f));
++        int mascotSize = scaledDp(48, s);
++        if (titleView != null) {
++            titleView.setTextSize(24f * s * tk);
++            titleView.setPadding(scaledDp(16, s * pk), 0, scaledDp(8, s * pk), 0);
+         }
+-        int indicatorSize = scaledDp(33, topBarScale);
+-        int mascotSize = scaledDp(48, topBarScale);
+         if (mascotIcon != null) {
++            mascotIcon.setVisibility(level >= 3 ? View.GONE : View.VISIBLE);
+             mascotIcon.setLayoutParams(new LinearLayout.LayoutParams(mascotSize, mascotSize));
+-            mascotIcon.setPadding(scaledDp(8, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            mascotIcon.setPadding(scaledDp(8, s * pk), 0, scaledDp(8, s * pk), 0);
+         }
+         if (timeView != null) {
+-            timeView.setTextSize(16f * topBarScale);
+-            timeView.setPadding(scaledDp(4, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            timeView.setTextSize(16f * s);
++            timeView.setPadding(scaledDp(4, s * pk), 0, scaledDp(8, s * pk), 0);
+         }
+         if (wifiIcon != null) {
+             wifiIcon.setLayoutParams(new LinearLayout.LayoutParams(indicatorSize, indicatorSize));
+-            wifiIcon.setPadding(scaledDp(8, topBarScale), 0, scaledDp(4, topBarScale), 0);
++            wifiIcon.setPadding(scaledDp(8, s * pk), 0, scaledDp(4, s * pk), 0);
+         }
+         if (batteryIcon != null) {
+             batteryIcon.setLayoutParams(new LinearLayout.LayoutParams(indicatorSize, indicatorSize));
+-            batteryIcon.setPadding(scaledDp(8, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            batteryIcon.setPadding(scaledDp(8, s * pk), 0, scaledDp(8, s * pk), 0);
+         }
+         if (searchButton != null) {
+-            searchButton.setTextSize(20f * topBarScale);
+-            searchButton.setPadding(scaledDp(8, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            searchButton.setTextSize(20f * s);
++            searchButton.setPadding(scaledDp(8, s * pk), 0, scaledDp(8, s * pk), 0);
++            applyTopBarIconSize(searchButton);
+         }
+         if (viewToggleButton != null) {
+-            viewToggleButton.setTextSize(22f * topBarScale);
+-            viewToggleButton.setPadding(scaledDp(8, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            viewToggleButton.setTextSize(22f * s);
++            viewToggleButton.setPadding(scaledDp(8, s * pk), 0, scaledDp(8, s * pk), 0);
++            applyTopBarIconSize(viewToggleButton);
+         }
+         if (editButton != null) {
+-            editButton.setTextSize(22f * topBarScale);
+-            editButton.setPadding(scaledDp(8, topBarScale), 0, scaledDp(8, topBarScale), 0);
++            editButton.setTextSize(22f * s);
++            editButton.setPadding(scaledDp(8, s * pk), 0, scaledDp(8, s * pk), 0);
++            applyTopBarIconSize(editButton);
+         }
+         if (menuButton != null) {
+-            menuButton.setTextSize(26f * topBarScale);
+-            menuButton.setPadding(scaledDp(16, topBarScale), 0, scaledDp(16, topBarScale), 0);
++            menuButton.setTextSize(26f * s);
++            menuButton.setPadding(scaledDp(16, s * pk), 0, scaledDp(16, s * pk), 0);
+         }
+         if (fixedTopBar instanceof FrameLayout) {
+             FrameLayout container = (FrameLayout) fixedTopBar;
+             if (container.getChildCount() > 0 && container.getChildAt(0) instanceof LinearLayout) {
+                 LinearLayout bar = (LinearLayout) container.getChildAt(0);
+-                bar.setPadding(0, 0, scaledDp(4, topBarScale), 0);
++                bar.setPadding(0, 0, scaledDp(4, s * pk), 0);
+             }
+         }
+-        if (fixedTopBar != null) {
+-            fixedTopBar.requestLayout();
++    }
++
++    /** Gives a button's right-hand icon the current top bar icon size (vector icons are 28dp by default). */
++    private void applyTopBarIconSize(TextView button) {
++        if (button == null || topBarIconPx <= 0) {
++            return;
++        }
++        Drawable[] drawables = button.getCompoundDrawables();
++        Drawable icon = drawables[2];
++        if (icon == null) {
++            return;
++        }
++        icon.setBounds(0, 0, topBarIconPx, topBarIconPx);
++        button.setCompoundDrawables(drawables[0], drawables[1], icon, drawables[3]);
++    }
++
++    /** Natural width of everything in the top bar's single row (the search box is flexible and not counted). */
++    private int topBarContentWidth() {
++        int total = scaledDp(4, topBarScale);
++        View[] row = {titleView, mascotIcon, timeView, wifiIcon, batteryIcon,
++                searchButton, viewToggleButton, editButton, menuButton};
++        for (View view : row) {
++            total += naturalWidth(view);
++        }
++        return total;
++    }
++
++    private int naturalWidth(View view) {
++        if (view == null || view.getVisibility() == View.GONE) {
++            return 0;
+         }
++        android.view.ViewGroup.LayoutParams params = view.getLayoutParams();
++        if (params != null && params.width > 0) {
++            return params.width;
++        }
++        view.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
++                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++        return view.getMeasuredWidth();
+     }
+ 
+     private void applyTopBarGradient(View bar) {
+@@ -1074,6 +1153,7 @@ public class HomeActivity extends Activity {
+             if (icon != null) {
+                 searchButton.setText("");
+                 searchButton.setCompoundDrawablesWithIntrinsicBounds(null, null, new BitmapDrawable(getResources(), icon), null);
++                applyTopBarIconSize(searchButton);
+             }
+         }
+     }
+@@ -1087,6 +1167,7 @@ public class HomeActivity extends Activity {
+         icon.setTint(themeTextColor());
+         icon.setAlpha(isGridView() ? 255 : 140);
+         viewToggleButton.setCompoundDrawablesWithIntrinsicBounds(null, null, icon, null);
++        applyTopBarIconSize(viewToggleButton);
+     }
+ 
+     /** Edit toggle artwork. Accent tint while the layout is being edited. */
+@@ -1097,6 +1178,7 @@ public class HomeActivity extends Activity {
+         Drawable icon = getResources().getDrawable(R.drawable.ic_edit, getTheme()).mutate();
+         icon.setTint(editMode ? 0xFF3080FF : themeTextColor());
+         editButton.setCompoundDrawablesWithIntrinsicBounds(null, null, icon, null);
++        applyTopBarIconSize(editButton);
+     }
+ 
+     private void startTimeUpdater() {
+@@ -1436,6 +1518,7 @@ public class HomeActivity extends Activity {
+             if (titleView != null) {
+                 titleView.setVisibility(View.VISIBLE);
+             }
++            applyTopBarScale();
+             android.view.inputmethod.InputMethodManager imm =
+                     (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+             if (imm != null) {
+@@ -1453,6 +1536,7 @@ public class HomeActivity extends Activity {
+             if (titleView != null) {
+                 titleView.setVisibility(View.GONE);
+             }
++            applyTopBarScale();
+             if (useSystemKeyboard()) {
+                 hideSearchKeyboard();
+                 searchBox.setShowSoftInputOnFocus(true);
+@@ -2628,6 +2712,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         List<GameEntry> arranged = arrangeLibrary(source);
+         allGames.clear();
+         allGames.addAll(arranged);
++        indexActiveDirty = true;
+         if (emptyView != null) {
+             emptyView.setText(EMPTY_TEXT);
+         }
+@@ -2824,55 +2909,17 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         return !editMode && !allGames.isEmpty() && SORT_NAME.equals(sortMode());
+     }
+ 
+-    private LinearLayout buildIndexBar() {
+-        LinearLayout bar = new LinearLayout(this);
+-        bar.setOrientation(LinearLayout.VERTICAL);
+-        bar.setBackgroundColor(0x6610131A);
+-        for (int i = 0; i < indexLetters.length; i++) {
+-            TextView letter = new TextView(this);
+-            letter.setGravity(Gravity.CENTER);
+-            letter.setIncludeFontPadding(false);
+-            indexLetters[i] = letter;
+-            bar.addView(letter, new LinearLayout.LayoutParams(
+-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+-        }
+-        bar.setClickable(true);
+-        bar.setOnTouchListener((v, event) -> handleIndexTouch(event));
++    private IndexScrubberView buildIndexBar() {
++        IndexScrubberView bar = new IndexScrubberView(this, INDEX_LABELS);
++        bar.setListener((bucket, force) -> {
++            if (force || bucket != currentBucket()) {
++                jumpToBucket(bucket);
++            }
++        });
+         bar.setVisibility(View.GONE);
+         return bar;
+     }
+ 
+-    /** Tap a letter to jump to it; drag up/down to step through the letters. */
+-    private boolean handleIndexTouch(android.view.MotionEvent event) {
+-        if (indexBar == null || indexBar.getHeight() <= 0) {
+-            return false;
+-        }
+-        float cell = indexBar.getHeight() / (float) indexLetters.length;
+-        switch (event.getActionMasked()) {
+-            case android.view.MotionEvent.ACTION_DOWN:
+-                indexTouchAnchorY = event.getY();
+-                indexTouchMoved = false;
+-                return true;
+-            case android.view.MotionEvent.ACTION_MOVE: {
+-                float dy = event.getY() - indexTouchAnchorY;
+-                if (Math.abs(dy) >= cell * 0.8f) {
+-                    stepLetter(dy > 0 ? 1 : -1);
+-                    indexTouchAnchorY = event.getY();
+-                    indexTouchMoved = true;
+-                }
+-                return true;
+-            }
+-            case android.view.MotionEvent.ACTION_UP:
+-                if (!indexTouchMoved) {
+-                    int slot = Math.max(0, Math.min(indexLetters.length - 1, (int) (event.getY() / cell)));
+-                    jumpToBucket(indexWindowStart + slot);
+-                }
+-                return true;
+-            default:
+-                return true;
+-        }
+-    }
+-
+     private int currentBucket() {
+         int slot = indexOfGame(selectedGamePath);
+         if (slot >= 0) {
+@@ -2881,7 +2928,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         return currentGames.isEmpty() ? 0 : letterBucket(currentGames.get(0).displayName);
+     }
+ 
+-    /** Five letters around the current one; the current letter is drawn large. */
++    /** Keeps the letter wheel and the library-position rail in step with the selected game. */
+     private void updateIndexBar() {
+         if (indexBar == null) {
+             return;
+@@ -2889,25 +2936,32 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         boolean show = indexBarVisible();
+         indexBar.setVisibility(show ? View.VISIBLE : View.GONE);
+         if (!show) {
+-            indexShownBucket = -1;
+-            return;
+-        }
+-        int current = currentBucket();
+-        if (current == indexShownBucket) {
+             return;
+         }
+-        indexShownBucket = current;
+-        int start = Math.max(0, Math.min(INDEX_LABELS.length - indexLetters.length, current - 1));
+-        indexWindowStart = start;
+-        for (int i = 0; i < indexLetters.length; i++) {
+-            int bucket = start + i;
+-            boolean selected = bucket == current;
+-            TextView letter = indexLetters[i];
+-            letter.setText(INDEX_LABELS[bucket]);
+-            letter.setTextSize(selected ? 32f : 15f);
+-            letter.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+-            letter.setTextColor(selected ? 0xFFFFD600 : 0xFFCCCCCC);
++        if (indexActiveDirty) {
++            indexActiveDirty = false;
++            boolean[] seen = new boolean[INDEX_LABELS.length];
++            int count = 0;
++            for (GameEntry game : allGames) {
++                int bucket = letterBucket(game.displayName);
++                if (!seen[bucket]) {
++                    seen[bucket] = true;
++                    count++;
++                }
++            }
++            int[] buckets = new int[count];
++            int n = 0;
++            for (int i = 0; i < seen.length; i++) {
++                if (seen[i]) {
++                    buckets[n++] = i;
++                }
++            }
++            indexBar.setActiveBuckets(buckets);
+         }
++        indexBar.setCurrentBucket(currentBucket());
++        int total = allGames.size();
++        int position = pageIndex * pageSize() + Math.max(0, indexOfGame(selectedGamePath));
++        indexBar.setProgress(total <= 1 ? 0f : position / (float) (total - 1));
+     }
+ 
+     /** First index whose bucket is >= the given one (allGames is bucket-sorted in name order). */
+@@ -4308,6 +4362,7 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             int selectedIndex = indexOfGame(selectedGamePath);
+             allGames.clear();
+             allGames.addAll(currentGames);
++            indexActiveDirty = true;
+             libraryStubs = new ArrayList<>(currentGames);
+             shownSort = sortMode();
+             int size = pageSize();
+@@ -4842,6 +4897,95 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+         playNavSound();
+     }
+ 
++    /**
++     * Held Up/Down: like moveSelection, but past the last row it carries on at the
++     * top of the next page, and above the first row at the bottom of the previous
++     * page. The last page wraps to the first (and the other way round), so holding
++     * a key cycles through the whole library.
++     */
++    private void moveSelectionFlowing(int dy) {
++        if (editMode || currentGames.isEmpty() || allGames.isEmpty()) {
++            moveSelection(0, dy);
++            return;
++        }
++        int index = indexOfGame(selectedGamePath);
++        if (index < 0) {
++            index = 0;
++        }
++        int step = isGridView() ? Math.max(1, columns) : 1;
++        int column = index % step;
++        int size = pageSize();
++        int pages = pageCount();
++        if (dy > 0) {
++            if (index + step < currentGames.size()) {
++                moveSelection(0, 1);
++                return;
++            }
++            gotoPage((pageIndex + 1) % pages, column);
++            return;
++        }
++        if (index - step >= 0) {
++            moveSelection(0, -1);
++            return;
++        }
++        int targetPage = (pageIndex - 1 + pages) % pages;
++        int length = Math.min(size, allGames.size() - targetPage * size);
++        int lastRowStart = ((length - 1) / step) * step;
++        gotoPage(targetPage, Math.min(length - 1, lastRowStart + column));
++    }
++
++    private void handleLeftSoftKey(KeyEvent event) {
++        int action = event.getAction();
++        if (action == KeyEvent.ACTION_DOWN) {
++            if (event.getRepeatCount() == 0) {
++                softLeftPressed = true;
++                softLeftLongPressed = false;
++                if (navKeyHandler == null) {
++                    navKeyHandler = new android.os.Handler(android.os.Looper.getMainLooper());
++                }
++                if (softLeftLongPressRunnable == null) {
++                    softLeftLongPressRunnable = this::fireSoftLeftLongPress;
++                }
++                navKeyHandler.removeCallbacks(softLeftLongPressRunnable);
++                navKeyHandler.postDelayed(softLeftLongPressRunnable, NAV_LONG_PRESS_MS);
++            } else if (softLeftPressed && !softLeftLongPressed) {
++                // A repeat means the key is held even if the timer has not fired yet.
++                fireSoftLeftLongPress();
++            }
++        } else if (action == KeyEvent.ACTION_UP) {
++            boolean tapped = softLeftPressed && !softLeftLongPressed;
++            softLeftPressed = false;
++            softLeftLongPressed = false;
++            if (navKeyHandler != null && softLeftLongPressRunnable != null) {
++                navKeyHandler.removeCallbacks(softLeftLongPressRunnable);
++            }
++            if (tapped) {
++                if (currentGames.isEmpty() || selectedGamePath == null) {
++                    // Nothing to open a menu for: fall back to the main menu.
++                    if (menuButton != null) {
++                        showOptionsMenu(menuButton);
++                    }
++                } else {
++                    showSelectedGameOptions();
++                }
++            }
++        }
++    }
++
++    private void fireSoftLeftLongPress() {
++        if (!softLeftPressed || softLeftLongPressed) {
++            return;
++        }
++        softLeftLongPressed = true;
++        if (navKeyHandler != null && softLeftLongPressRunnable != null) {
++            navKeyHandler.removeCallbacks(softLeftLongPressRunnable);
++        }
++        if (menuButton != null && !(menuPopup != null && menuPopup.isShowing())) {
++            ButtonHaptics.tick(this);
++            showOptionsMenu(menuButton);
++        }
++    }
++
+     private int indexOfGame(String path) {
+         if (path == null) {
+             return -1;
+@@ -4938,6 +5082,15 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+             requestExitEditMode();
+             return true;
+         }
++        // Left soft key: tap = menu of the highlighted game, hold = main menu
++        // (sort order, jump to page, import, key mapping, settings ...).
++        if ((keyCode == KeyEvent.KEYCODE_SOFT_LEFT || keyCode == KeyEvent.KEYCODE_MENU)
++                && !isSearchKeyboardVisible()
++                && !(searchBox != null && searchBox.getVisibility() == View.VISIBLE && searchBox.hasFocus())
++                && !(menuPopup != null && menuPopup.isShowing())) {
++            handleLeftSoftKey(event);
++            return true;
++        }
+         if ((isPageJumpKey(keyCode) || (isLetterJumpKey(keyCode) && indexBarVisible()))
+                 && !editMode && topBarFocusIndex < 0
+                 && !isSearchKeyboardVisible()
+@@ -4979,16 +5132,23 @@ opendoja.host.OpenDoJaLog.info(HomeActivity.class, "applyDisplayOrientation: req
+                 } else {
+                     switch (keyCode) {
+                         case KeyEvent.KEYCODE_DPAD_UP:
+-                            // Up from the first row moves focus to the top bar
+-                            // (Search / view toggle / edit / menu) instead of stopping.
+-                            if (currentGames.isEmpty() || isSelectionInFirstRow()) {
++                            if (repeating) {
++                                // Held: keep walking up, over the page boundary and round the library.
++                                moveSelectionFlowing(-1);
++                            } else if (currentGames.isEmpty() || isSelectionInFirstRow()) {
++                                // A fresh press on the first row moves focus to the top bar
++                                // (Search / view toggle / edit / menu) instead of stopping.
+                                 setTopBarFocus(0, true);
+                             } else {
+                                 moveSelection(0, -1);
+                             }
+                             break;
+                         case KeyEvent.KEYCODE_DPAD_DOWN:
+-                            moveSelection(0, 1);
++                            if (repeating) {
++                                moveSelectionFlowing(1);
++                            } else {
++                                moveSelection(0, 1);
++                            }
+                             break;
+                         case KeyEvent.KEYCODE_DPAD_LEFT:
+                             moveSelection(-1, 0);
+diff --git a/app/src/main/java/opendoja/android/IndexScrubberView.java b/app/src/main/java/opendoja/android/IndexScrubberView.java
+new file mode 100644
+index 0000000..9ba55d1
+--- /dev/null
++++ b/app/src/main/java/opendoja/android/IndexScrubberView.java
+@@ -0,0 +1,470 @@
++package opendoja.android;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.view.MotionEvent;
++import android.view.VelocityTracker;
++import android.view.View;
++import android.view.ViewConfiguration;
++
++/**
++ * Fluid letter index for the paged game library.
++ *
++ * <p>Five letters are shown like a small wheel. The letters follow the finger
++ * while it drags, keep gliding after a flick (momentum with friction), snap to
++ * the nearest letter when they stop and rubber-band at both ends. Only letters
++ * that actually have games are on the wheel, so there are no dead stops. A thin
++ * rail on the right edge shows where the current game sits in the whole library.
++ *
++ * <p>All motion is driven from {@link #onDraw}, one frame at a time, so there are
++ * no animators to leak. The host is told about the letter under the wheel at
++ * most every {@link #NOTIFY_INTERVAL_MS} while it moves, plus once more when it
++ * settles, which keeps page rebuilds cheap even during a fast fling.
++ */
++final class IndexScrubberView extends View {
++
++    interface Listener {
++        /**
++         * The wheel is now on {@code bucket} (an index into the host's label table).
++         * {@code force} is true for a tap, where the host should jump even if the
++         * selected game already belongs to that letter.
++         */
++        void onScrub(int bucket, boolean force);
++    }
++
++    private static final int VISIBLE_SLOTS = 5;
++    /** Letters travelled per cell of finger travel; above 1 so the whole alphabet is reachable. */
++    private static final float DRAG_GAIN = 1.4f;
++    private static final float FLING_FRICTION = 3.0f;
++    private static final float FLING_MIN_SPEED = 2.0f;
++    private static final float FLING_MAX_SPEED = 60f;
++    private static final float OVERSCROLL_LIMIT = 0.75f;
++    private static final float OVERSCROLL_RESISTANCE = 0.35f;
++    private static final long NOTIFY_INTERVAL_MS = 70L;
++
++    private static final int COLOR_LETTER = 0xCCCCCC;
++    private static final int COLOR_CURRENT = 0xFFD600;
++
++    private final String[] labels;
++    private int[] active = new int[0];
++
++    /** Displayed wheel position, as an index into {@link #active}. */
++    private float pos;
++    /** Position the wheel is heading for. */
++    private float target;
++    private boolean positioned;
++
++    private float progress;
++    private float progressShown;
++
++    private boolean touching;
++    private boolean moved;
++    private boolean flinging;
++    private float flingSpeed;
++    private float downY;
++    private float lastY;
++    private float downViewTop;
++    private VelocityTracker velocityTracker;
++
++    private long lastFrameNanos;
++    private int lastNotifiedBucket = -1;
++    private long lastNotifyMs;
++    private boolean notifyPending;
++    private int lastTickIndex = -1;
++
++    private Listener listener;
++
++    private final Paint backgroundPaint = new Paint();
++    private final Paint hairlinePaint = new Paint();
++    private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint railPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint.FontMetrics fontMetrics = new Paint.FontMetrics();
++    private final RectF rect = new RectF();
++    private final float density;
++    private final int touchSlop;
++
++    IndexScrubberView(Context context, String[] labels) {
++        super(context);
++        this.labels = labels;
++        density = context.getResources().getDisplayMetrics().density;
++        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
++        textPaint.setTextAlign(Paint.Align.CENTER);
++        textPaint.setFakeBoldText(true);
++        hairlinePaint.setColor(0x33FFFFFF);
++        setClickable(true);
++        setFocusable(false);
++    }
++
++    void setListener(Listener listener) {
++        this.listener = listener;
++    }
++
++    /** Buckets that have at least one game, ascending. */
++    void setActiveBuckets(int[] buckets) {
++        int currentBucket = active.length == 0 ? -1 : active[clampIndex(Math.round(target))];
++        active = buckets == null ? new int[0] : buckets;
++        lastNotifiedBucket = -1;
++        notifyPending = false;
++        positioned = false;
++        if (currentBucket >= 0) {
++            setCurrentBucket(currentBucket);
++        }
++        invalidate();
++    }
++
++    /** Moves the wheel to the letter the host is showing, unless the user is driving it. */
++    void setCurrentBucket(int bucket) {
++        if (active.length == 0 || touching || flinging || notifyPending) {
++            return;
++        }
++        int index = indexForBucket(bucket);
++        lastNotifiedBucket = active[index];
++        target = index;
++        if (!positioned || getWidth() == 0) {
++            pos = target;
++            positioned = true;
++        }
++        startFrames();
++    }
++
++    /** Position of the current game in the whole library, 0..1. */
++    void setProgress(float fraction) {
++        progress = Math.max(0f, Math.min(1f, fraction));
++        startFrames();
++    }
++
++    private int indexForBucket(int bucket) {
++        int found = 0;
++        for (int i = 0; i < active.length; i++) {
++            if (active[i] <= bucket) {
++                found = i;
++            } else {
++                break;
++            }
++        }
++        return found;
++    }
++
++    private int clampIndex(int index) {
++        return Math.max(0, Math.min(active.length - 1, index));
++    }
++
++    private final Runnable frame = new Runnable() {
++        @Override
++        public void run() {
++            framePosted = false;
++            boolean busy = step();
++            invalidate();
++            if (busy) {
++                scheduleFrame();
++            }
++        }
++    };
++    private boolean framePosted;
++
++    private void scheduleFrame() {
++        if (!framePosted) {
++            framePosted = true;
++            postOnAnimation(frame);
++        }
++    }
++
++    private void startFrames() {
++        if (!framePosted) {
++            lastFrameNanos = 0L;
++        }
++        scheduleFrame();
++    }
++
++    // ---- touch ----
++
++    @Override
++    public boolean onTouchEvent(MotionEvent event) {
++        if (active.length == 0) {
++            return false;
++        }
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                if (getParent() != null) {
++                    getParent().requestDisallowInterceptTouchEvent(true);
++                }
++                touching = true;
++                moved = false;
++                flinging = false;
++                flingSpeed = 0f;
++                downY = event.getY();
++                lastY = downY;
++                downViewTop = viewTop();
++                lastTickIndex = clampIndex(Math.round(pos));
++                // Catch the wheel where it is so a new touch stops any glide.
++                target = pos;
++                if (velocityTracker == null) {
++                    velocityTracker = VelocityTracker.obtain();
++                } else {
++                    velocityTracker.clear();
++                }
++                velocityTracker.addMovement(event);
++                startFrames();
++                return true;
++            case MotionEvent.ACTION_MOVE: {
++                if (!touching) {
++                    return true;
++                }
++                if (velocityTracker != null) {
++                    velocityTracker.addMovement(event);
++                }
++                float y = event.getY();
++                if (!moved && Math.abs(y - downY) > touchSlop) {
++                    moved = true;
++                    // Start from here so the wheel does not jump by the slop distance.
++                    lastY = y;
++                }
++                if (moved) {
++                    drag(y - lastY);
++                    lastY = y;
++                }
++                return true;
++            }
++            case MotionEvent.ACTION_UP:
++            case MotionEvent.ACTION_CANCEL: {
++                boolean up = event.getActionMasked() == MotionEvent.ACTION_UP;
++                float velocityY = 0f;
++                if (velocityTracker != null) {
++                    velocityTracker.addMovement(event);
++                    velocityTracker.computeCurrentVelocity(1000);
++                    velocityY = velocityTracker.getYVelocity();
++                    velocityTracker.recycle();
++                    velocityTracker = null;
++                }
++                touching = false;
++                if (up && !moved) {
++                    tap(event.getY());
++                } else if (up && moved) {
++                    float speed = -velocityY / cellHeight() * DRAG_GAIN;
++                    speed = Math.max(-FLING_MAX_SPEED, Math.min(FLING_MAX_SPEED, speed));
++                    boolean inRange = target >= 0f && target <= active.length - 1;
++                    if (inRange && Math.abs(speed) >= FLING_MIN_SPEED) {
++                        flinging = true;
++                        flingSpeed = speed;
++                    }
++                }
++                startFrames();
++                return true;
++            }
++            default:
++                return true;
++        }
++    }
++
++    private float cellHeight() {
++        return Math.max(1f, getHeight() / (float) VISIBLE_SLOTS);
++    }
++
++    /** The letters follow the finger: dragging down brings earlier letters into view. */
++    private void drag(float dy) {
++        float letters = -dy / cellHeight() * DRAG_GAIN;
++        float last = active.length - 1;
++        float next = target + letters;
++        if (next < 0f && letters < 0f || next > last && letters > 0f) {
++            letters *= OVERSCROLL_RESISTANCE;
++        }
++        target = Math.max(-OVERSCROLL_LIMIT, Math.min(last + OVERSCROLL_LIMIT, target + letters));
++        startFrames();
++    }
++
++    private void tap(float y) {
++        int index = clampIndex((int) Math.floor(downViewTop + y / cellHeight()));
++        target = index;
++        lastNotifiedBucket = active[index];
++        notifyPending = false;
++        if (listener != null) {
++            listener.onScrub(active[index], true);
++        }
++        ButtonHaptics.tick(getContext());
++    }
++
++    // ---- animation ----
++
++    private float viewTop() {
++        if (active.length <= VISIBLE_SLOTS) {
++            return 0f;
++        }
++        return Math.max(0f, Math.min(active.length - VISIBLE_SLOTS, pos - 1f));
++    }
++
++    /**
++     * Advances the physics by one frame (run from an animation callback, not from
++     * onDraw, because telling the host to change page rebuilds views). Returns
++     * true while another frame is needed.
++     */
++    private boolean step() {
++        long now = System.nanoTime();
++        float dt = lastFrameNanos == 0L ? 0.016f : Math.min(0.05f, (now - lastFrameNanos) / 1e9f);
++        lastFrameNanos = now;
++        boolean busy = touching;
++        float last = active.length - 1;
++
++        if (flinging) {
++            target += flingSpeed * dt;
++            flingSpeed *= (float) Math.exp(-FLING_FRICTION * dt);
++            if (target <= 0f) {
++                target = 0f;
++                flinging = false;
++            } else if (target >= last) {
++                target = last;
++                flinging = false;
++            } else if (Math.abs(flingSpeed) < FLING_MIN_SPEED * 0.6f) {
++                flinging = false;
++            }
++            busy = true;
++        }
++        if (!touching && !flinging) {
++            // Settle on the nearest letter (this also springs back from an overscroll).
++            float snapped = clampIndex(Math.round(target));
++            if (target != snapped) {
++                target += (snapped - target) * (1f - (float) Math.exp(-dt / 0.06f));
++                if (Math.abs(snapped - target) < 0.002f) {
++                    target = snapped;
++                }
++                busy = true;
++            }
++        }
++
++        float tau = touching ? 0.035f : 0.075f;
++        pos += (target - pos) * (1f - (float) Math.exp(-dt / tau));
++        if (Math.abs(target - pos) < 0.002f) {
++            pos = target;
++        } else {
++            busy = true;
++        }
++
++        float progressTau = 0.12f;
++        progressShown += (progress - progressShown) * (1f - (float) Math.exp(-dt / progressTau));
++        if (Math.abs(progress - progressShown) < 0.0005f) {
++            progressShown = progress;
++        } else {
++            busy = true;
++        }
++
++        // Tell the host which letter the wheel is on, rate-limited while it moves.
++        if (positioned && (touching || flinging || notifyPending || moved)) {
++            int index = clampIndex(Math.round(target));
++            if (index != lastTickIndex && (touching || flinging)) {
++                lastTickIndex = index;
++                ButtonHaptics.tick(getContext());
++            }
++            int bucket = active[index];
++            if (bucket != lastNotifiedBucket) {
++                long nowMs = now / 1_000_000L;
++                if (nowMs - lastNotifyMs >= NOTIFY_INTERVAL_MS || (!touching && !flinging)) {
++                    lastNotifyMs = nowMs;
++                    notifyPending = false;
++                    lastNotifiedBucket = bucket;
++                    if (listener != null) {
++                        listener.onScrub(bucket, false);
++                    }
++                } else {
++                    notifyPending = true;
++                }
++            } else {
++                notifyPending = false;
++            }
++            if (notifyPending) {
++                busy = true;
++            }
++        }
++        if (!touching && !flinging && !notifyPending) {
++            moved = false;
++        }
++        return busy;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        if (active.length == 0) {
++            return;
++        }
++        if (!positioned) {
++            pos = target;
++            positioned = true;
++        }
++        int w = getWidth();
++        int h = getHeight();
++        float railWidth = 2f * density;
++        float railGap = 3f * density;
++        float lettersWidth = w - railWidth - railGap;
++        float cell = h / (float) VISIBLE_SLOTS;
++        float cx = lettersWidth / 2f;
++        float last = active.length - 1;
++        float top = viewTop();
++
++        backgroundPaint.setColor(touching || flinging ? 0x9910131A : 0x6610131A);
++        canvas.drawRect(0, 0, w, h, backgroundPaint);
++        canvas.drawRect(0, 0, density, h, hairlinePaint);
++
++        // The pill glides behind the letter the wheel is on.
++        float pillCenter = (Math.max(0f, Math.min(last, pos)) - top + 0.5f) * cell;
++        float pillHalf = cell * 0.43f;
++        rect.set(2f * density, pillCenter - pillHalf, lettersWidth + railGap * 0.5f, pillCenter + pillHalf);
++        pillPaint.setColor(touching || flinging ? 0x40FFD600 : 0x24FFD600);
++        canvas.drawRoundRect(rect, 8f * density, 8f * density, pillPaint);
++
++        float bigSize = Math.min(cell * 0.62f, lettersWidth * 0.84f);
++        float smallSize = Math.max(bigSize * 0.52f, 10f * density);
++        int from = Math.max(0, (int) Math.floor(top) - 1);
++        int to = Math.min(active.length - 1, (int) Math.ceil(top) + VISIBLE_SLOTS);
++        for (int i = from; i <= to; i++) {
++            float d = Math.abs(i - pos);
++            float s = d >= 1f ? 0f : 1f - d;
++            s = s * s * (3f - 2f * s);
++            float yc = (i - top + 0.5f) * cell;
++            float edge = Math.min(yc, h - yc);
++            float fade = Math.max(0f, Math.min(1f, edge / (cell * 0.6f)));
++            if (fade <= 0f) {
++                continue;
++            }
++            textPaint.setTextSize(smallSize + (bigSize - smallSize) * s);
++            textPaint.setFakeBoldText(s > 0.5f);
++            int rgb = blend(COLOR_LETTER, COLOR_CURRENT, s);
++            int alpha = Math.round(255f * fade * (0.8f + 0.2f * s));
++            textPaint.setColor((alpha << 24) | rgb);
++            textPaint.getFontMetrics(fontMetrics);
++            float baseline = yc - (fontMetrics.ascent + fontMetrics.descent) / 2f;
++            canvas.drawText(labels[active[i]], cx, baseline, textPaint);
++        }
++
++        // Rail: where the current game sits in the whole library.
++        float railLeft = w - railWidth - density;
++        float railTop = 6f * density;
++        float railBottom = h - 6f * density;
++        railPaint.setColor(0x33FFFFFF);
++        rect.set(railLeft, railTop, railLeft + railWidth, railBottom);
++        canvas.drawRoundRect(rect, railWidth / 2f, railWidth / 2f, railPaint);
++        float thumbHeight = Math.max(14f * density, (railBottom - railTop) * 0.06f);
++        float thumbTop = railTop + progressShown * (railBottom - railTop - thumbHeight);
++        railPaint.setColor(touching || flinging ? 0xFFFFD600 : 0x99FFD600);
++        rect.set(railLeft - density * 0.5f, thumbTop, railLeft + railWidth + density * 0.5f, thumbTop + thumbHeight);
++        canvas.drawRoundRect(rect, railWidth, railWidth, railPaint);
++    }
++
++    private static int blend(int from, int to, float t) {
++        int r = Math.round(((from >> 16) & 0xFF) * (1f - t) + ((to >> 16) & 0xFF) * t);
++        int g = Math.round(((from >> 8) & 0xFF) * (1f - t) + ((to >> 8) & 0xFF) * t);
++        int b = Math.round((from & 0xFF) * (1f - t) + (to & 0xFF) * t);
++        return (r << 16) | (g << 8) | b;
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        removeCallbacks(frame);
++        framePosted = false;
++        if (velocityTracker != null) {
++            velocityTracker.recycle();
++            velocityTracker = null;
++        }
++        super.onDetachedFromWindow();
++    }
++}

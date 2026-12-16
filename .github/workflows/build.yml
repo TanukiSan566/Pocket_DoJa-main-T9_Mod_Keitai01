@@ -29,6 +29,11 @@ jobs:
             git apply --ignore-whitespace paged_library.patch
             echo "分页游戏库补丁已应用"
           fi
+          # 界面优化补丁：流体字母滑块、顶栏自适应、长按上下跨页、左软键（必须在 paged_library.patch 之后应用）
+          if [ -f ui_polish.patch ]; then
+            git apply --ignore-whitespace ui_polish.patch
+            echo "界面优化补丁已应用"
+          fi
 
       - uses: actions/setup-java@v6
         with:
