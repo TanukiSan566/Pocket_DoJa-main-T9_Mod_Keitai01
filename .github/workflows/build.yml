@@ -40,18 +40,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 固定调试签名，这样以后的新版本能直接覆盖安装
-      - uses: actions/cache@v6
-        with:
-          path: ~/.android/debug.keystore
-          key: pocketdoja-debug-keystore-v1
-
-      - name: 生成调试签名（首次）
+      # 固定签名：密钥内嵌在这里，每次构建都写回 ~/.android/debug.keystore，
+      # 所以 APK 签名永远一致，之后可以直接覆盖安装，不用再卸载。
+      # （这是个人调试用密钥，不要拿它去发布正式应用。）
+      - name: 写入固定签名密钥
         run: |
           mkdir -p ~/.android
-          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
-            -storepass android -keypass android -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          echo "MIIKZgIBAzCCChAGCSqGSIb3DQEHAaCCCgEEggn9MIIJ+TCCBcAGCSqGSIb3DQEHAaCCBbEEggWtMIIFqTCCBaUGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFCzhAzAeC+yUkQ/wp3q75+omL1BsAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQDHR43ak8S21Vc6l9N5B0CASCBNATNo4ePyt3UBm4woie4HFJkZwcqYvj6ao4TD1GHcfW+NbVKf3NtnoitxNFPCYg3MObWMV8qjbm+LZdYRMU0CdCAgWEMQJ0b0F3rT8wA21Lel+G4J3/TQU65YxWBP2CLnXvTY1tH32+iqIiSgDtEbqkofIfo30lxK/9dBTNoxs6fCQCVvZQ244bqQP4H6POAQ9HlTfhhKsHJMdunPBg5evpPwfck4TgZIQuON0gNp+dCZpWzJFJAXckcte1Nv1QroIQIGn8q1oRTd+CKRPXczW3tAi1K31Zp1B9UV8iQMETj9rpnfxWUCVawmhC24XF7cVQkpAzVtFer5Mwt6UMvyoS3GczXffEiWb9YKC3Eb8K0+pExriB1JZxeW4f+XPvE7QLV/VA52aMg4pJ+gCeVmr4R6mCRisREnaiBwwaShLxbbZzTX3/AgIOZhRzctTK0LjJi04G4gjxP6XnviRZ5fr8z2cUxLIT3/N+Z3Fr30rqMhgX9FfJVFjKYZbj6Q+ORCLN4oNdPmNkd7MHfoQBJ7krByGOcOGFPkEXYXMcHgGXDvK7losJIZj7j0CuFxUItLtrKqAfhHSwwm9ojx+Livi1bYAww2fWXUUR13gMzzcVJx4bDmd6rRo8Y9Uw7A5A34yK/GF8vlGD5OHkwEy+Md9aiAuuqHXTpbDCDcLmavcB722+8SADYNNqJlhDY9yK57ZyIOBY6XGYv4w5A4VrxNrfmHER8vSl/JB9+ZUUlaCdvaPzOmKmIG45x+JhgdhjI9VEPIedR6QVirEjUGUmwFevdugIag8p0vPXz9MSg99t4ct9F6TPGi9W3kJgmk4sK7NfY4EhEe1c1j7gqqQ0FvLtYOlKu4E/ENe588L5PxdBovL80DHtv5MDqpdn9rALAQu70oaES5fAp8UwRhbZsCroY7BmPJlz1lr2lCN1Dex1K7lR5mIKXhqy1Ptd1+MZjY+15F2Rym/y/fFSMIvXacQ3sUvHAUrCv6FTvylEbrZ5LsOaBo+KDDu3NEtpFaw2I1VGfWWk1ZcsrUPZcPwpTGBMFNT4DDG5cw3Pv4+KZupAwGGqv4AhPso3t65lw7+9zZVI5rKSWe25NyzfTsY/VBlJcyaowmvmJ7mjQjDVq6VtBNsWV9Tx20Z9nbNzVTtoRo3PsEqa60QQaw9TcnDVL90eIdWm/tytLwrhtdwIpH4AKg3eSD4t/f3sFFLIgMrDi2QXkhurMrA/Vg3g1tM7W1i/vgdv7rYMXl152vK7qF9fSJyYenh3nIVsM7vxKlSdXyPweLsC/lZFKeqlkzfUAB1MseKUf7cm3HBavMieC4MD4jTIsJkaX1myDKHhn+DNoJhuiNJl+6T2GxnsDITWh4FRxotof3le1tnvJ/O8ovHuPymC3RWN6VQtsyC+3Pik7dJ7K2Bgt4Tn5/inrg+pwjxvJrs9d/pQVUOQffGEk6oypboR9C9nZGCtXzROQXvQDtM2oZF6LegolA1fsVngGczFY7iWbnU8Ec2NPu8AH5dCkZjV7V3urHR4ksxx4mNU+b8MROy+RxqwKYk+aPPvbj9BmpChI1JQEz2jS/88hTYlQJUgD1X+lnctv2KFTu61MqWbeT7mxJGyZLNe0goK8gEquLEE8csQlb4PigPPnkByZTFSMC0GCSqGSIb3DQEJFDEgHh4AYQBuAGQAcgBvAGkAZABkAGUAYgB1AGcAawBlAHkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NzM4MTQ0NjAyNDCCBDEGCSqGSIb3DQEHBqCCBCIwggQeAgEAMIIEFwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBQ8I86+Kw9wa5XwAZ2s3VmrT2ou1gICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEECzXwaT3XP9nRB/DKBJ3BSeAggOgOnaY28F5zPvVMFnMbvs5yTWNrzd0ZgmcPDDMfKMoGFK0CjGP6E4a5GrVaFOSK8FSSv/oITZHaiKsxh3jLvU0PWR+X/3g8ENlu/9Ccf0eIojhDGJHY4b8zGIzJk0zJI333yvvcAj31Jy/o2dACft2xGyz1sC7K3IHXYCHULu1e189AklfQ5jzw7qqTKndqkvikt84dLFix3iEqMF8VvCAiKSUI9Hp74Uh2Np/RkBRuq9fkDuMnVVhSAXfAs7Qbxn3dBLQy+2+gY4/3VoqbxACSBoTwXSpajwjur/LOfTukeLXiu72ZQf+3QQQ84hV4mc62rbConCEBRSdqMSEH5sZkmhvohArR57ZWT43gxklcEPv7VsrsZYoPIfH79nnT9UpkjI+alwh9/nz4BKc4Weofnzit1GbhcqDLLwCOVRR67WK6WlL+XhH6mQOan7zSN/q4rwWuKMG61Oo5+DEPB5Rr+X8QfXa55nvfKU3j3yF3dPlUZkiuy+SAxGlvDd3ZDG8uNJWdcod3rAmHoUu6CoweyujKrknVp+srHBvGFTfLh8/gQoC7s7Q4xF2ctvFu7pUNd3kXwibUzw9ssA8mDi2CoDmyE3urEx+fMxDuBEt0W2rwoKC9fI+ILHjyaVDVnd5iqAej5rKRsCp1A2b9rnY2L7dn75vPQTy7V5JGn+IiAnKqvX2/znn1FKJyC7+OBgE0Ce2ZCcsGNlBaLlWyNaBCrGQtMxc2v+8cshmVQb0rJp/7NQ0xMcfrihK5D8H7jmFcgXBZ1eftl1vSZYoDEcYNe2TtBkQWHMe4zJDnsj5/RKOQ5j99YmvKoA2EmXdRwk0c59YljgouTSfmfQORF9SxpuzQ1jptYnu6WenTOMtCzfoTeNtc/02tWFAQZCsFQLxQzRIV4UJnx06/R8HvILHE36qWHUha5ugjE8hQJX2yyPc5o0+SBV4UvpJjwQBE3dREInwYEixJ69h5I67SYiZgpDFZdeKWc2ozZ5ieknjtuveo/7dWXnX4bcCyC5dtlNg63PQAOWF59+x8PoGy0GqiBrRydmr99J8zO4nT7r7gP7u7cEdRHAxz858FskLFqCp23OhgEvY/UpvnfZXC+yK/3IlZZ0yC+k5cbLtYR1LLCfOYiF1dMPZqqEEcsA70GFhwA7F8J4UBTZ+fEjUE4mQMHz/J2G2bg2Nnh9ttCAlfsRHHiN0QrD+dhDIPssY2KTDVfyyh0bZ2dPLohaGZ1XkADBNMDEwDQYJYIZIAWUDBAIBBQAEINzc3ZgO6kt3KO7dMauKiK323k36iHn0uZlx4mkh3j+BBBQHT2UKTBVqVo0gXvQ1CrPYiFMgXAICJxA=" | base64 -d > ~/.android/debug.keystore
 
       - name: 构建
         run: |
